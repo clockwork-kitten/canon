@@ -15,8 +15,10 @@ import type {
   RepositoryPolicy,
 } from "@clockwork-kitten/crux/types";
 import canonPackage from "../../package.json" with { type: "json" };
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { runCheck } from "../cli/main.ts";
+import { resolveConfig } from "../config/resolve.ts";
 import {
   CANON_EXISTING_BEHAVIOR,
   CANON_VECTORS,
@@ -341,15 +343,13 @@ describe("Crux Canon contracts", () => {
     expect(result.classification).toBe("pass");
   });
 
-  it("requires a lock for CI and keeps standalone and integrated locked results equal", () => {
+  it("requires a lock for CI and permits explicit local unlocked use", () => {
     const effectivePolicy = makeEffectivePolicy();
     const options = makeOptions(
       effectivePolicy,
       makeLock(),
       [makeDiagnostic("crux/docs/markdown-format")],
     );
-    const standalone = createCanonicalResult(options);
-    const integrated = createCanonicalResult(options);
     const unlockedCi = createCanonicalResult({
       ...options,
       effectivePolicy: {
@@ -377,8 +377,6 @@ describe("Crux Canon contracts", () => {
       lock: undefined,
     });
 
-    expect(standalone.findings).toEqual(integrated.findings);
-    expect(standalone.classification).toBe(integrated.classification);
     expect(unlockedCi).toMatchObject({
       classification: "fail",
       completionState: "unlocked",
@@ -387,6 +385,81 @@ describe("Crux Canon contracts", () => {
       classification: "pass",
       completionState: "unlocked",
     });
+  });
+
+  it("produces the same locked findings and classification through CLI and API", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "canon-locked-parity-"));
+    const stdout = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+    try {
+      writeFileSync(join(directory, "README.md"), "Missing heading\n");
+      writeFileSync(join(directory, "bun.lock"), "");
+      const effectivePolicy = makeEffectivePolicy();
+      const lock = makeLock(effectivePolicy.effectivePolicyHash);
+      const nodeMajor = Number.parseInt(
+        process.versions.node.split(".")[0] ?? "",
+        10,
+      );
+      if (nodeMajor === 24 || nodeMajor === 26) {
+        lock.environment.nodeMajor = nodeMajor;
+      }
+      if (process.platform === "linux" || process.platform === "darwin") {
+        lock.environment.operatingSystem = process.platform;
+      }
+      writeFileSync(join(directory, "lock.json"), JSON.stringify(lock));
+      writeFileSync(
+        join(directory, "policy.json"),
+        JSON.stringify(effectivePolicy),
+      );
+      const exitCode = await runCheck(
+        [
+          "--lock",
+          "lock.json",
+          "--policy",
+          "policy.json",
+          "--profile",
+          "static",
+          "--json",
+        ],
+        directory,
+      );
+      const standalone = JSON.parse(
+        stdout.mock.calls.map(([chunk]) => String(chunk)).join(""),
+      ) as EngineResult;
+      const config = await resolveConfig({ cwd: directory });
+      const integrated = await checkDocumentation({
+        command: standalone.command,
+        effectivePolicy,
+        engine: standalone.engine,
+        environment: standalone.environment,
+        files: ["README.md"],
+        lock,
+        markdownlint: config.markdownlint,
+        profile: standalone.profile,
+        referenceIgnore: config.references.ignore,
+        repository: standalone.repository,
+        repositoryRoot: directory,
+        runId: standalone.runId,
+        scope: standalone.scope,
+      });
+
+      expect(standalone.findings).not.toHaveLength(0);
+      expect(standalone.findings).toEqual(integrated.findings);
+      expect(standalone.classification).toBe(integrated.classification);
+      expect(standalone.completionState).toBe(integrated.completionState);
+      expect(exitCode).toBe(standalone.classification === "fail" ? 1 : 0);
+      if (
+        (nodeMajor === 24 || nodeMajor === 26) &&
+        (process.platform === "linux" || process.platform === "darwin") &&
+        !process.versions.bun
+      ) {
+        expect(standalone.completionState).toBe("complete");
+      }
+    } finally {
+      stdout.mockRestore();
+      rmSync(directory, { force: true, recursive: true });
+    }
   });
 
   it("fails when the selected profile differs from the effective policy", () => {

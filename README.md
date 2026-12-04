@@ -143,6 +143,16 @@ node node_modules/@clockwork-kitten/canon/src/cli/main.ts check \
 `static` or `full` without a lock returns a failing classification and exit code. The policy file
 contains the explicit `effectivePolicyHash`, Crux `policy`, selected `profile`, and any repository
 policy, exception ledger, or baseline objects used by that resolution.
+Canonical CLI output requires a Git `HEAD` or a valid `GITHUB_SHA` for its
+repository revision.
+
+The effective-policy hash excludes the derived baseline, which records that hash itself.
+For locked runs, the supplied effective-policy hash must match the lock; the lock
+authority is responsible for resolving and verifying the policy inputs. Canon
+does not replace that authority with its unlocked-local hash calculation.
+API callers supplying exception records should set `policySourcePath` to their
+repository-relative source so invalid or removed rule references can be reported
+as integrity findings; the CLI uses the `--policy` file as that source.
 
 Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Canon's `canon` executable
 uses Bun, so a lock-driven CI check must invoke the TypeScript entry point with Node as shown above;
@@ -150,7 +160,9 @@ a Bun verdict is reported as `unsupported` and fails rather than claiming a supp
 
 Canon only selects Markdown documentation files for the engine API. It does not scan TypeScript or
 other source files, so source-language comments cannot become Canon findings. Code fences remain
-part of their containing Markdown document and are not handed to a source-code engine. The published
+part of their containing Markdown document and are not handed to a source-code engine. In canonical
+mode, legacy markdownlint suppression directives are integrity failures, not aliases; fenced examples
+are not directives. The published
 Crux Canon records are still `proposed`; the manifest therefore claims no implemented rule IDs.
 Proposed findings are `not-enforced`, while an applicable rule absent from the Canon manifest is
 reported as `unimplemented` and fails the canonical CI result.

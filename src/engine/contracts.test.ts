@@ -9,11 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type {
+  Baseline,
   EngineResult,
+  ExceptionLedger,
   Policy,
   PolicyLock,
   RepositoryPolicy,
 } from "@clockwork-kitten/crux/types";
+import bundleSchema from "@clockwork-kitten/crux/schemas/bundle" with { type: "json" };
+import engineManifestSchema from "@clockwork-kitten/crux/schemas/engine-manifest" with { type: "json" };
+import engineResultSchema from "@clockwork-kitten/crux/schemas/engine-result" with { type: "json" };
+import ruleSchema from "@clockwork-kitten/crux/schemas/rule" with { type: "json" };
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import canonPackage from "../../package.json" with { type: "json" };
 import { describe, expect, it, vi } from "vitest";
 
@@ -178,8 +186,55 @@ function makeOptions(
   };
 }
 
+function resultValidator() {
+  const validator = new Ajv2020({ strict: false });
+  addFormats(validator);
+  validator.addSchema(ruleSchema);
+  validator.addSchema(bundleSchema);
+  return validator.compile(engineResultSchema);
+}
+
 describe("Crux Canon contracts", () => {
+  it("emits redacted canonical findings conforming to the published result schema", () => {
+    const validate = resultValidator();
+    const result = createCanonicalResult(
+      makeOptions(makeEffectivePolicy(), makeLock(), [
+        {
+          ...makeDiagnostic("crux/docs/markdown-format"),
+          summary: "Found token=example-secret",
+        },
+      ]),
+    );
+    expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
+  });
+
+  it("emits an unlocked CLI result conforming to the published result schema", async () => {
+    const stdout = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+    try {
+      expect(
+        await runCheck(
+          ["README.md", "--profile", "local", "--json"],
+          process.cwd(),
+        ),
+      ).toBe(0);
+      const result = JSON.parse(
+        stdout.mock.calls.map(([chunk]) => String(chunk)).join(""),
+      ) as EngineResult;
+      const validate = resultValidator();
+      expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it("publishes the pinned Crux identity and every Canon vector", () => {
+    const validator = new Ajv2020({ strict: false });
+    addFormats(validator);
+    validator.addSchema(ruleSchema);
+    const validate = validator.compile(engineManifestSchema);
+    expect(validate(manifest), JSON.stringify(validate.errors)).toBe(true);
     expect(canonPackage.dependencies["@clockwork-kitten/crux"]).toBe(
       CRUX_PACKAGE_VERSION,
     );
@@ -216,24 +271,121 @@ describe("Crux Canon contracts", () => {
     );
   });
 
-  it("rejects policy content that no longer matches its declared hash", () => {
+  it("rejects unlocked policy content that no longer matches its declared hash", () => {
     const effectivePolicy = makeEffectivePolicy();
     const policyHash = hashEffectivePolicy({
       policy: effectivePolicy.policy,
       profile: effectivePolicy.profile,
     });
-    const lock = makeLock();
-    lock.effectivePolicyHash = policyHash;
     const tamperedPolicy = {
       ...effectivePolicy,
       effectivePolicyHash: policyHash,
       policy: { ...effectivePolicy.policy, policyVersion: "tampered" },
     };
-    const result = createCanonicalResult(makeOptions(tamperedPolicy, lock));
+    const result = createCanonicalResult({
+      ...makeOptions(tamperedPolicy),
+      lock: undefined,
+    });
 
     expect(result.completionState).toBe("compatibility-failure");
     expect(result.classification).toBe("fail");
   });
+
+  it("uses the lock authority's effective-policy hash for locked inputs", () => {
+    const effectivePolicy = { ...makeEffectivePolicy(), effectivePolicyHash: HASH };
+    const result = createCanonicalResult(
+      makeOptions(effectivePolicy, makeLock(HASH)),
+    );
+    expect(result.completionState).toBe("complete");
+  });
+
+  it("excludes the derived baseline from the effective-policy hash", () => {
+    const effectivePolicy = makeEffectivePolicy();
+    const baseline: Baseline = {
+      schemaVersion: "1.0.0",
+      baselineId: "test-baseline",
+      bundleId: "canon-test",
+      effectivePolicyHash: effectivePolicy.effectivePolicyHash,
+      repositoryRevision: "a".repeat(40),
+      fingerprintVersion: "1",
+      entries: [],
+      migrations: [],
+    };
+    expect(
+      hashEffectivePolicy({
+        policy: effectivePolicy.policy,
+        profile: effectivePolicy.profile,
+        baseline,
+      }),
+    ).toBe(effectivePolicy.effectivePolicyHash);
+    const result = createCanonicalResult(
+      makeOptions({ ...effectivePolicy, baseline }),
+    );
+    expect(result.completionState).toBe("complete");
+  });
+
+  it.each(["unknown", "removed"] as const)(
+    "fails integrity for %s Canon exception rule references",
+    (state) => {
+      const base = makeEffectivePolicy();
+      const [existingRule] = base.policy.rules;
+      if (!existingRule) throw new Error("Crux policy has no rules");
+      const ruleId =
+        state === "unknown" ? "crux/docs/unknown" : existingRule.ruleId;
+      const policy: Policy =
+        state === "removed"
+          ? {
+              ...base.policy,
+              rules: [
+                {
+                  ...existingRule,
+                  lifecycle: "removed",
+                  defaultSeverity: "info",
+                  topInvariant: false,
+                  deprecated: { version: "0.1.0", date: "2026-01-01" },
+                  removed: { version: "0.2.0", date: "2026-02-01" },
+                },
+              ],
+            }
+          : base.policy;
+      const exceptions: ExceptionLedger = {
+        schemaVersion: "1.0.0",
+        ledgerId: "test-ledger",
+        entries: [
+          {
+            exceptionId: "invalid-exception",
+            ruleId,
+            ruleOwner: "canon",
+            rationale: "test",
+            scope: { kind: "repository" },
+            owner: "test",
+            createdBy: "test",
+            createdOn: "2026-01-01",
+            reference: "test",
+          },
+        ],
+      };
+      const input = { policy, profile: base.profile, exceptions };
+      const effectivePolicy = {
+        ...input,
+        effectivePolicyHash: hashEffectivePolicy(input),
+      };
+      const result = createCanonicalResult({
+        ...makeOptions(effectivePolicy),
+        policySourcePath: "policy.json",
+      });
+      expect(result.classification).toBe("fail");
+      expect(result.completionState).toBe("integrity-failure");
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({ kind: "integrity", ruleId, state }),
+      );
+      const validate = resultValidator();
+      expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
+      expect(() => createCanonicalResult(makeOptions(effectivePolicy))).toThrow(
+        /policySourcePath/,
+      );
+    },
+  );
 
   it("identifies an unlocked source tree without claiming a published package SRI", () => {
     const workspaceIdentity = getWorkspaceEngineIdentity(process.cwd());
@@ -392,6 +544,7 @@ describe("Crux Canon contracts", () => {
     const stdout = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
+    vi.stubEnv("GITHUB_SHA", "a".repeat(40));
     try {
       writeFileSync(join(directory, "README.md"), "Missing heading\n");
       writeFileSync(join(directory, "bun.lock"), "");
@@ -458,6 +611,7 @@ describe("Crux Canon contracts", () => {
       }
     } finally {
       stdout.mockRestore();
+      vi.unstubAllEnvs();
       rmSync(directory, { force: true, recursive: true });
     }
   });
@@ -516,6 +670,10 @@ describe("Crux Canon contracts", () => {
     const incompatible = createCanonicalResult(
       makeOptions(makeEffectivePolicy(), manifestMismatch),
     );
+    const wrongEngineVersion = createCanonicalResult({
+      ...makeOptions(),
+      engine: { ...engine, version: "0.2.0" },
+    });
 
     expect(unsupported).toMatchObject({
       classification: "fail",
@@ -529,6 +687,7 @@ describe("Crux Canon contracts", () => {
       classification: "fail",
       completionState: "compatibility-failure",
     });
+    expect(wrongEngineVersion.completionState).toBe("compatibility-failure");
   });
 
   it("redacts token evidence and rejects non-repository paths", () => {
@@ -539,6 +698,9 @@ describe("Crux Canon contracts", () => {
         {
           ...diagnostic,
           evidenceIdentity: "ghp_abcdefghijklmnopqrstuvwxyz",
+          structuralAnchor: "reference:ghp_abcdefghijklmnopqrstuvwxyz",
+          remediation: "Remove token=example-secret",
+          path: "docs/ghp_abcdefghijklmnopqrstuvwxyz.md",
           summary: "Found token=example-secret",
         },
       ]),
@@ -550,8 +712,10 @@ describe("Crux Canon contracts", () => {
     );
     expect(result.findings[0]?.evidence.redactions).toContainEqual({
       category: "token-pattern",
-      placeholder: "[REDACTED]",
+      placeholder: expect.stringMatching(/^\[REDACTED:[a-f0-9]{64}\]$/),
     });
+    const validate = resultValidator();
+    expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
     expect(() =>
       createCanonicalResult(
         makeOptions(makeEffectivePolicy(), makeLock(), [
@@ -616,10 +780,15 @@ describe("Crux Canon contracts", () => {
       ),
     );
     expect(splitCharacter.findings[0]?.evidence).toMatchObject({
-      byteLength: 0,
-      summary: "",
+      byteLength: 1,
+      summary: "?",
       truncated: true,
     });
+    const validate = resultValidator();
+    expect(
+      validate(splitCharacter),
+      JSON.stringify(validate.errors),
+    ).toBe(true);
   });
 
   it("excludes source-code comment files from documentation scanning", () => {
@@ -658,6 +827,57 @@ describe("Crux Canon contracts", () => {
 
       expect(result.findings).toEqual([]);
       expect(result.completionState).toBe("unlocked");
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects out-of-repository documentation before reading it", async () => {
+    await expect(
+      checkDocumentation({
+        ...makeOptions(),
+        files: ["../outside.md"],
+        markdownlint: { default: true },
+        repositoryRoot: process.cwd(),
+      }),
+    ).rejects.toThrow(/repository-relative/);
+  });
+
+  it("fails legacy Markdown suppressions without treating fenced examples as directives", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "canon-suppressions-"));
+    try {
+      const effectivePolicy = makeEffectivePolicy();
+      writeFileSync(
+        join(directory, "README.md"),
+        "# Heading\n\n<!-- markdownlint-disable MD041 -->\n",
+      );
+      writeFileSync(
+        join(directory, "example.md"),
+        "# Example\n\n```markdown\n<!-- markdownlint-disable MD041 -->\n```\n",
+      );
+      const result = await checkDocumentation({
+        ...makeOptions(effectivePolicy),
+        files: ["README.md", "example.md"],
+        markdownlint: { default: true },
+        references: false,
+        repositoryRoot: directory,
+      });
+
+      expect(result.classification).toBe("fail");
+      expect(result.findings).toContainEqual(
+        expect.objectContaining({
+          kind: "integrity",
+          state: "integrity-failure",
+          location: expect.objectContaining({ path: "README.md" }),
+        }),
+      );
+      expect(
+        result.findings.some(
+          (finding) =>
+            finding.kind === "integrity" &&
+            finding.location.path === "example.md",
+        ),
+      ).toBe(false);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
+import { execFileSync } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 import type { EngineResult, PolicyLock } from "@clockwork-kitten/crux/types";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
@@ -42,6 +44,7 @@ export const DEFAULT_GLOBS = ["**/*.md"] as const;
 
 const USAGE =
   "usage: canon check [globs...] [--config <path>] [--no-references] [--reference-ignore <substr>] [--lock <path> --policy <path>] [--profile <id>] [--json]";
+const CANON_SOURCE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /** Parsed arguments for `canon check`. */
 export type CheckArgs = {
@@ -257,7 +260,7 @@ async function runCanonicalCheck(
 
   const engine = lock
     ? lockEngineIdentity(lock)
-    : getWorkspaceEngineIdentity(cwd);
+    : getWorkspaceEngineIdentity(CANON_SOURCE_ROOT);
   const result = await checkDocumentation({
     command: "check",
     effectivePolicy,
@@ -277,13 +280,16 @@ async function runCanonicalCheck(
     lock,
     markdownlint: config.markdownlint,
     profile: effectivePolicy.profile.profileId,
+    ...(args.policyPath
+      ? { policySourcePath: relative(cwd, resolveCliPath(args.policyPath, cwd)) }
+      : {}),
     referenceIgnore: [
       ...config.references.ignore,
       ...args.referenceIgnore,
     ],
     references: args.references,
     repository: {
-      revision: process.env.GITHUB_SHA ?? "working-tree",
+      revision: repositoryRevision(cwd),
     },
     repositoryRoot: cwd,
     runId: process.env.GITHUB_RUN_ID ?? "local",
@@ -299,6 +305,27 @@ async function runCanonicalCheck(
     return 1;
   }
   return result.classification === "pass-review-required" ? 3 : 0;
+}
+
+function repositoryRevision(cwd: string): string {
+  let revision = process.env.GITHUB_SHA;
+  if (!revision) {
+    try {
+      revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch (error) {
+      throw new Error("Cannot determine repository revision for canonical result", {
+        cause: error,
+      });
+    }
+  }
+  if (!/^[a-f0-9]{40,64}$/.test(revision)) {
+    throw new Error("Repository revision must be a lowercase Git object ID");
+  }
+  return revision;
 }
 
 function createDefaultEffectivePolicy(

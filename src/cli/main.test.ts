@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getWorkspaceEngineIdentity } from "../engine/contracts.ts";
 import {
   expandGlobs,
   parseCheckArgs,
@@ -118,11 +119,13 @@ describe("runCheck", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "canon-run-"));
+    vi.stubEnv("GITHUB_SHA", "a".repeat(40));
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
     rmSync(dir, { force: true, recursive: true });
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it("returns 0 when all files are conformant", async () => {
@@ -166,15 +169,30 @@ describe("runCheck", () => {
     expect(await runCheck(["--profile", "local", "--json"], dir)).toBe(0);
     const result = JSON.parse(
       output.mock.calls.map(([chunk]) => String(chunk)).join(""),
-    ) as { classification: string; completionState: string };
+    ) as {
+      classification: string;
+      completionState: string;
+      engine: { integrity: string };
+    };
     expect(result).toMatchObject({
       classification: "pass",
       completionState: "unlocked",
     });
+    expect(result.engine.integrity).toBe(
+      getWorkspaceEngineIdentity(process.cwd()).integrity,
+    );
   });
 
   it("requires a resolved policy alongside a lock", async () => {
     expect(await runCheck(["--lock", "lock.json"], dir)).toBe(2);
+  });
+
+  it("reports an error when a canonical run has no repository revision", async () => {
+    vi.stubEnv("GITHUB_SHA", "");
+    expect(await runCheck(["--profile", "local"], dir)).toBe(2);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("Cannot determine repository revision"),
+    );
   });
 
   it("applies a repo config override (extends:false loosens rules)", async () => {

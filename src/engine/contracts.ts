@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { visit } from "unist-util-visit";
 
 import type {
   Baseline,
@@ -29,6 +30,7 @@ import type { CheckReferencesOptions } from "../lint/references.ts";
 
 import { checkReferences } from "../lint/references.ts";
 import { lintFiles } from "../lint/markdown.ts";
+import { parseMarkdown } from "../lint/parse.ts";
 
 /** Published Crux version Canon consumes. */
 export const CRUX_PACKAGE_VERSION = "0.1.0-alpha.2";
@@ -93,14 +95,17 @@ const SUPPORTED_PACKAGE_MANAGER_LOCKS = [
   "bun.lock",
 ] as const;
 const DOCUMENTATION_FILE_PATTERN = /\.md$/i;
+const LEGACY_SUPPRESSION_PATTERN =
+  /<!--\s*markdownlint-(?:disable|enable|capture|restore|configure)\b/gi;
 const SECRET_PATTERN =
   /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|(?:token|secret|password)\s*[:=]\s*[^\s]+)/gi;
-const REDACTED = "[REDACTED]";
+const REDACTED = `[REDACTED:${createHash("sha256").update("redacted").digest("hex")}]`;
 
 /** A Canon-owned diagnostic before Crux policy disposition is applied. */
 export type CanonDiagnostic = {
   evidenceIdentity: string;
   fixStatus: EngineResult["findings"][number]["fixStatus"];
+  integrityFailure?: boolean;
   line?: number;
   column?: number;
   path: string;
@@ -128,6 +133,8 @@ export type CanonRunContext = {
   environment: EngineResult["environment"];
   lock?: PolicyLock;
   profile: string;
+  /** Repository-relative source of the supplied policy and exception records. */
+  policySourcePath?: string;
   repository: EngineResult["repository"];
   runId: string;
   scope: EngineResult["scope"];
@@ -208,7 +215,8 @@ export function selectDocumentationFiles(
 export function hashEffectivePolicy(
   effectivePolicy: Omit<CanonEffectivePolicy, "effectivePolicyHash">,
 ): string {
-  return hashCanonicalJson(effectivePolicy);
+  const { baseline: _baseline, ...policyInputs } = effectivePolicy;
+  return hashCanonicalJson(policyInputs);
 }
 
 /**
@@ -250,7 +258,9 @@ export function getWorkspaceEngineIdentity(
 export async function checkDocumentation(
   options: EngineCheckOptions,
 ): Promise<EngineResult> {
-  const files = selectDocumentationFiles(options.files);
+  const files = selectDocumentationFiles(options.files).map(
+    normalizeRepositoryPath,
+  );
   const absoluteFiles = files.map((file) => resolve(options.repositoryRoot, file));
   const markdownIssues = await lintFiles(absoluteFiles, options.markdownlint);
   const referenceIssues = options.references === false
@@ -260,6 +270,7 @@ export async function checkDocumentation(
         repoRoot: options.repositoryRoot,
       });
   const diagnostics: CanonDiagnostic[] = [
+    ...findLegacySuppressions(absoluteFiles, options.repositoryRoot),
     ...markdownIssues.map((issue) => ({
       evidenceIdentity: issue.detail
         ? `${issue.rule}:${issue.detail}`
@@ -289,6 +300,36 @@ export async function checkDocumentation(
   return createCanonicalResult({ ...options, diagnostics });
 }
 
+function findLegacySuppressions(
+  files: readonly string[],
+  repositoryRoot: string,
+): CanonDiagnostic[] {
+  const diagnostics: CanonDiagnostic[] = [];
+  for (const file of files) {
+    const tree = parseMarkdown(readFileSync(file, "utf8"));
+    visit(tree, "html", (node) => {
+      for (const match of node.value.matchAll(LEGACY_SUPPRESSION_PATTERN)) {
+        const offset = match.index ?? 0;
+        const line =
+          (node.position?.start.line ?? 1) +
+          node.value.slice(0, offset).split("\n").length - 1;
+        diagnostics.push({
+          evidenceIdentity: "legacy-markdownlint-suppression",
+          fixStatus: "not-fixable",
+          integrityFailure: true,
+          line,
+          path: repositoryPath(repositoryRoot, file),
+          remediation: "Remove the legacy suppression and use a reviewed Crux exception.",
+          ruleId: CANONICAL_RULE_ID,
+          structuralAnchor: "legacy-markdownlint-suppression",
+          summary: "Legacy markdownlint suppressions are not supported.",
+        });
+      }
+    });
+  }
+  return diagnostics;
+}
+
 /**
  * Apply Canon-owned dispositions and derive canonical counts/classification.
  * Invalid locks produce a compatibility-failure result rather than a passing
@@ -306,6 +347,7 @@ export function createCanonicalResult(
     ...resolvedEffectivePolicy
   } = options.effectivePolicy;
   const policyHashMatches =
+    options.lock !== undefined ||
     hashEffectivePolicy(resolvedEffectivePolicy) === declaredPolicyHash;
   const profileMatches =
     options.profile === options.effectivePolicy.profile.profileId;
@@ -314,11 +356,16 @@ export function createCanonicalResult(
     : options.lock
       ? validateLock(options.lock, options)
       : undefined;
+  const findings = applyDispositions(
+    [...options.diagnostics, ...invalidExceptionDiagnostics(options)],
+    options,
+  ).toSorted(compareFindings);
   const completionState: EngineResult["completionState"] =
-    lockState ?? "unlocked";
-  const findings = applyDispositions(options.diagnostics, options).toSorted(
-    compareFindings,
-  );
+    lockState && lockState !== "complete"
+      ? lockState
+      : findings.some((finding) => finding.kind === "integrity")
+        ? "integrity-failure"
+        : lockState ?? "unlocked";
   const policyPackage =
     options.lock?.policyPackage ?? CRUX_PACKAGE_RECORD;
   const counts = countFindings(findings);
@@ -353,12 +400,43 @@ export function createCanonicalResult(
     schemaVersion: RESULT_SCHEMA_VERSION,
     scope: {
       ...options.scope,
-      paths: options.scope.paths.map(normalizeRepositoryPath).toSorted(),
+      paths: options.scope.paths
+        .map((path) => redact(normalizeRepositoryPath(path)).value)
+        .toSorted(),
     },
     ...(options.lock
       ? {}
-      : { extensions: { engineIntegrityKind: "workspace-source-tree" } }),
+      : { extensions: { "canon.engine-integrity-kind": "workspace-source-tree" } }),
   };
+}
+
+function invalidExceptionDiagnostics(
+  options: CanonRunContext,
+): CanonDiagnostic[] {
+  const rules = new Map(
+    options.effectivePolicy.policy.rules.map((rule) => [rule.ruleId, rule]),
+  );
+  const invalid = options.effectivePolicy.exceptions?.entries.filter((entry) => {
+    if (entry.ruleOwner !== "canon") return false;
+    const rule = rules.get(entry.ruleId);
+    return !rule || rule.owner !== "canon" || rule.lifecycle === "removed";
+  }) ?? [];
+  if (invalid.length === 0) return [];
+  const sourcePath = options.policySourcePath;
+  if (!sourcePath) {
+    throw new Error(
+      "policySourcePath is required to report invalid Canon exception references",
+    );
+  }
+  return invalid.map((entry) => ({
+    evidenceIdentity: redact(entry.exceptionId).value,
+    fixStatus: "not-fixable",
+    path: normalizeRepositoryPath(sourcePath),
+    remediation: "Remove or correct the invalid exception reference.",
+    ruleId: entry.ruleId,
+    structuralAnchor: `exception:${redact(entry.exceptionId).value}`,
+    summary: "Exception references an unknown, removed, or non-Canon rule.",
+  }));
 }
 
 function compareFindings(
@@ -408,12 +486,18 @@ function applyDispositions(
   const manifest = getManifest();
 
   return diagnostics.map((diagnostic) => {
-    const path = normalizeRepositoryPath(diagnostic.path);
-    const sanitizedIdentity = redact(diagnostic.evidenceIdentity).value;
+    const rawPath = normalizeRepositoryPath(diagnostic.path);
+    const pathRedaction = redact(rawPath);
+    const path = pathRedaction.value;
+    const identityRedaction = redact(diagnostic.evidenceIdentity);
+    const sanitizedIdentity = identityRedaction.value;
+    const anchorRedaction = redact(diagnostic.structuralAnchor);
+    const structuralAnchor = anchorRedaction.value;
+    const remediationRedaction = redact(diagnostic.remediation);
     const occurrenceKey = [
       diagnostic.ruleId,
       path,
-      diagnostic.structuralAnchor,
+      structuralAnchor,
       sanitizedIdentity,
     ].join("\0");
     const occurrenceOrdinal = (occurrences.get(occurrenceKey) ?? 0) + 1;
@@ -423,17 +507,31 @@ function applyDispositions(
       occurrenceOrdinal,
       path,
       ruleId: diagnostic.ruleId,
-      structuralAnchor: diagnostic.structuralAnchor,
+      structuralAnchor,
       version: FINGERPRINT_VERSION,
     });
     const evidence = redact(diagnostic.summary);
+    const isRedacted =
+      evidence.redacted ||
+      pathRedaction.redacted ||
+      identityRedaction.redacted ||
+      anchorRedaction.redacted ||
+      remediationRedaction.redacted;
     const maxEvidenceBytes =
       options.effectivePolicy.profile.evidenceLimits.perFindingBytes;
+    if (
+      !Number.isSafeInteger(maxEvidenceBytes) ||
+      maxEvidenceBytes < 1 ||
+      maxEvidenceBytes > 4096 ||
+      evidence.value.length === 0
+    ) {
+      throw new TypeError("Finding evidence must fit a positive Crux evidence limit");
+    }
     const boundedSummary = truncateUtf8(evidence.value, maxEvidenceBytes);
     const rule = rules.get(diagnostic.ruleId);
     const location: EngineResult["findings"][number]["location"] = {
       path,
-      structuralAnchor: diagnostic.structuralAnchor,
+      structuralAnchor,
       ...(diagnostic.line === undefined ? {} : { line: diagnostic.line }),
       ...(diagnostic.column === undefined
         ? {}
@@ -450,7 +548,7 @@ function applyDispositions(
           summary: boundedSummary.value,
           byteLength: Buffer.byteLength(boundedSummary.value),
           truncated: boundedSummary.truncated,
-          redactions: evidence.redacted
+          redactions: isRedacted
             ? [{ category: "token-pattern", placeholder: REDACTED }]
             : [],
         },
@@ -480,7 +578,7 @@ function applyDispositions(
         summary: boundedSummary.value,
         byteLength: Buffer.byteLength(boundedSummary.value),
         truncated: boundedSummary.truncated,
-        redactions: evidence.redacted
+        redactions: isRedacted
           ? [{ category: "token-pattern" as const, placeholder: REDACTED }]
           : [],
       },
@@ -490,6 +588,15 @@ function applyDispositions(
       occurrenceOrdinal,
     };
 
+    if (diagnostic.integrityFailure) {
+      return makeFinding({
+        ...common,
+        disposition: "not-enforced",
+        effectiveSeverity: "error",
+        kind: "integrity",
+        state: "integrity-failure",
+      });
+    }
     if (rule.lifecycle === "proposed") {
       return makeFinding({
         ...common,
@@ -528,7 +635,7 @@ function applyDispositions(
     const exception = findException(
       options.effectivePolicy.exceptions,
       rule.ruleId,
-      path,
+      rawPath,
       fingerprint,
     );
     if (exception) {
@@ -545,7 +652,7 @@ function applyDispositions(
       options.effectivePolicy.baseline,
       options.effectivePolicy.effectivePolicyHash,
       rule.ruleId,
-      path,
+      rawPath,
       fingerprint,
       occurrenceOrdinal,
     );
@@ -596,7 +703,7 @@ function makeFinding(input: {
     location: input.location,
     ...(input.matchedRecord ? { matchedRecord: input.matchedRecord } : {}),
     owner: "canon",
-    remediation: input.diagnostic.remediation,
+    remediation: redact(input.diagnostic.remediation).value,
     ruleId: input.diagnostic.ruleId,
     state: input.state,
   };
@@ -682,6 +789,7 @@ function validateLock(
     canon.manifestHash === manifest.manifestHash &&
     options.engine.package === CANON_ENGINE_NAME &&
     options.engine.name === "canon" &&
+    options.engine.version === manifest.package.version &&
     options.engine.integrity === canon.package.integrity &&
     options.engine.manifestHash === manifest.manifestHash;
   const sameEnvironment =
@@ -801,7 +909,7 @@ function truncateUtf8(
   }
   return {
     truncated: true,
-    value: bytes.subarray(0, end).toString("utf8"),
+    value: end === 0 ? "?" : bytes.subarray(0, end).toString("utf8"),
   };
 }
 

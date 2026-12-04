@@ -58,10 +58,10 @@ function makeEffectivePolicy(
   if (!profile) {
     throw new Error("Crux static profile is missing");
   }
+  const resolvedPolicy = { policy, profile };
   return {
-    effectivePolicyHash: HASH,
-    policy,
-    profile,
+    ...resolvedPolicy,
+    effectivePolicyHash: hashEffectivePolicy(resolvedPolicy),
   };
 }
 
@@ -78,7 +78,9 @@ function packageRecord<Name extends string>(
   };
 }
 
-function makeLock(): PolicyLock {
+function makeLock(
+  effectivePolicyHash = makeEffectivePolicy().effectivePolicyHash,
+): PolicyLock {
   return {
     bundleId: "canon-test",
     capabilities: [],
@@ -121,7 +123,7 @@ function makeLock(): PolicyLock {
       },
       tools: [],
     },
-    effectivePolicyHash: HASH,
+    effectivePolicyHash,
     effectivePolicyInputs: [],
     environment: { ...environment },
     policyPackage: packageRecord(
@@ -157,7 +159,7 @@ function makeDiagnostic(ruleId: string): CanonDiagnostic {
 
 function makeOptions(
   effectivePolicy = makeEffectivePolicy(),
-  lock: PolicyLock | undefined = makeLock(),
+  lock: PolicyLock | undefined = makeLock(effectivePolicy.effectivePolicyHash),
   diagnostics: CanonDiagnostic[] = [],
 ) {
   return {
@@ -212,6 +214,25 @@ describe("Crux Canon contracts", () => {
     );
   });
 
+  it("rejects policy content that no longer matches its declared hash", () => {
+    const effectivePolicy = makeEffectivePolicy();
+    const policyHash = hashEffectivePolicy({
+      policy: effectivePolicy.policy,
+      profile: effectivePolicy.profile,
+    });
+    const lock = makeLock();
+    lock.effectivePolicyHash = policyHash;
+    const tamperedPolicy = {
+      ...effectivePolicy,
+      effectivePolicyHash: policyHash,
+      policy: { ...effectivePolicy.policy, policyVersion: "tampered" },
+    };
+    const result = createCanonicalResult(makeOptions(tamperedPolicy, lock));
+
+    expect(result.completionState).toBe("compatibility-failure");
+    expect(result.classification).toBe("fail");
+  });
+
   it("identifies an unlocked source tree without claiming a published package SRI", () => {
     const workspaceIdentity = getWorkspaceEngineIdentity(process.cwd());
     expect(workspaceIdentity).toMatchObject({
@@ -252,10 +273,11 @@ describe("Crux Canon contracts", () => {
       ...CANON_EXISTING_BEHAVIOR,
       rules: [activeRule],
     };
+    const effectivePolicy = makeEffectivePolicy(policy);
     const result = createCanonicalResult(
       makeOptions(
-        makeEffectivePolicy(policy),
-        makeLock(),
+        effectivePolicy,
+        makeLock(effectivePolicy.effectivePolicyHash),
         [makeDiagnostic(activeRule.ruleId)],
       ),
     );
@@ -299,8 +321,17 @@ describe("Crux Canon contracts", () => {
       ],
     };
     effectivePolicy.repositoryPolicy = repositoryPolicy;
+    effectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+      policy: effectivePolicy.policy,
+      profile: effectivePolicy.profile,
+      repositoryPolicy,
+    });
     const result = createCanonicalResult(
-      makeOptions(effectivePolicy, makeLock(), [makeDiagnostic(ruleId)]),
+      makeOptions(
+        effectivePolicy,
+        makeLock(effectivePolicy.effectivePolicyHash),
+        [makeDiagnostic(ruleId)],
+      ),
     );
 
     expect(result.findings[0]).toMatchObject({
@@ -327,12 +358,22 @@ describe("Crux Canon contracts", () => {
       },
       lock: undefined,
     });
-    const unlockedLocal = createCanonicalResult({
-      ...options,
-      effectivePolicy: {
-        ...effectivePolicy,
-        profile: { ...effectivePolicy.profile, ci: false },
+    const localEffectivePolicy = {
+      ...effectivePolicy,
+      profile: {
+        ...effectivePolicy.profile,
+        ci: false,
+        profileId: "local",
       },
+    };
+    localEffectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+      policy: localEffectivePolicy.policy,
+      profile: localEffectivePolicy.profile,
+    });
+    const unlockedLocalWithCurrentHash = createCanonicalResult({
+      ...options,
+      effectivePolicy: localEffectivePolicy,
+      profile: "local",
       lock: undefined,
     });
 
@@ -342,7 +383,7 @@ describe("Crux Canon contracts", () => {
       classification: "fail",
       completionState: "unlocked",
     });
-    expect(unlockedLocal).toMatchObject({
+    expect(unlockedLocalWithCurrentHash).toMatchObject({
       classification: "pass",
       completionState: "unlocked",
     });
@@ -463,12 +504,20 @@ describe("Crux Canon contracts", () => {
         perFindingBytes: 2,
       },
     };
+    effectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+      policy: effectivePolicy.policy,
+      profile: effectivePolicy.profile,
+    });
     const first = makeDiagnostic("crux/docs/markdown-format");
     const result = createCanonicalResult(
-      makeOptions(effectivePolicy, makeLock(), [
-        { ...first, path: "z.md", summary: "z" },
-        { ...first, path: "a.md", summary: "éabc" },
-      ]),
+      makeOptions(
+        effectivePolicy,
+        makeLock(effectivePolicy.effectivePolicyHash),
+        [
+          { ...first, path: "z.md", summary: "z" },
+          { ...first, path: "a.md", summary: "éabc" },
+        ],
+      ),
     );
 
     expect(result.findings.map((finding) => finding.location.path)).toEqual([
@@ -482,10 +531,16 @@ describe("Crux Canon contracts", () => {
     });
 
     effectivePolicy.profile.evidenceLimits.perFindingBytes = 1;
+    effectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+      policy: effectivePolicy.policy,
+      profile: effectivePolicy.profile,
+    });
     const splitCharacter = createCanonicalResult(
-      makeOptions(effectivePolicy, makeLock(), [
-        { ...first, summary: "éabc" },
-      ]),
+      makeOptions(
+        effectivePolicy,
+        makeLock(effectivePolicy.effectivePolicyHash),
+        [{ ...first, summary: "éabc" }],
+      ),
     );
     expect(splitCharacter.findings[0]?.evidence).toMatchObject({
       byteLength: 0,
@@ -515,6 +570,10 @@ describe("Crux Canon contracts", () => {
         ci: false,
         profileId: "local",
       };
+      effectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+        policy: effectivePolicy.policy,
+        profile: effectivePolicy.profile,
+      });
       const result = await checkDocumentation({
         ...makeOptions(effectivePolicy),
         lock: undefined,
@@ -544,6 +603,10 @@ describe("Crux Canon contracts", () => {
         ci: false,
         profileId: "local",
       };
+      effectivePolicy.effectivePolicyHash = hashEffectivePolicy({
+        policy: effectivePolicy.policy,
+        profile: effectivePolicy.profile,
+      });
       const options = {
         ...makeOptions(effectivePolicy),
         lock: undefined,

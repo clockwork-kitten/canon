@@ -301,9 +301,15 @@ export function createCanonicalResult(
     throw new TypeError("effectivePolicyHash must be a lowercase SHA-256");
   }
   const manifest = getManifest();
+  const {
+    effectivePolicyHash: declaredPolicyHash,
+    ...resolvedEffectivePolicy
+  } = options.effectivePolicy;
+  const policyHashMatches =
+    hashEffectivePolicy(resolvedEffectivePolicy) === declaredPolicyHash;
   const profileMatches =
     options.profile === options.effectivePolicy.profile.profileId;
-  const lockState = !profileMatches
+  const lockState = !profileMatches || !policyHashMatches
     ? "compatibility-failure"
     : options.lock
       ? validateLock(options.lock, options)

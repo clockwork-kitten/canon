@@ -30,6 +30,20 @@ const EXPECTED_COMMANDS = [
   "fix",
   "llms",
 ] as const;
+const CRUX_CONTRACT_EXPORTS = new Set([
+  "CANON_EXISTING_BEHAVIOR",
+  "CANON_LEGACY_DISPOSITIONS",
+  "CANON_VECTORS",
+  "CRUX_PACKAGE_INTEGRITY",
+  "CRUX_PACKAGE_RECORD",
+  "CRUX_PACKAGE_VERSION",
+  "checkDocumentation",
+  "createCanonicalResult",
+  "getManifest",
+  "getWorkspaceEngineIdentity",
+  "hashEffectivePolicy",
+  "selectDocumentationFiles",
+]);
 
 type JsonObject = Record<string, unknown>;
 type CliVector = {
@@ -71,10 +85,12 @@ function sortCanonical<T>(values: T[]): T[] {
 }
 
 function normalizeCliOutput(output: string, root: string): string[] {
-  const normalized = normalizePath(output, root).replace(
-    /intake\/[^/\n]+\.json/g,
-    "intake/<staged-file>.json",
-  );
+  const normalized = normalizePath(output, root)
+    .replace(
+      " [--lock <path> --policy <path>] [--profile <id>] [--json]",
+      "",
+    )
+    .replace(/intake\/[^/\n]+\.json/g, "intake/<staged-file>.json");
   return normalized.trimEnd() === "" ? [] : normalized.trimEnd().split("\n");
 }
 
@@ -221,7 +237,11 @@ async function captureCharacterization(root: string): Promise<JsonObject> {
   vi.restoreAllMocks();
 
   const captured = {
-    publicApi: Object.keys(Canon).toSorted(),
+    // Engine-contract exports have separate coverage and are not part of this
+    // historical Canon 0.1.0 API snapshot.
+    publicApi: Object.keys(Canon)
+      .filter((name) => !CRUX_CONTRACT_EXPORTS.has(name))
+      .toSorted(),
     config: {
       discoveryOrder: [...Canon.CONFIG_FILENAMES],
       llms: config.llms,

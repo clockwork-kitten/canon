@@ -51,6 +51,7 @@
     "check:build": "bun src/cli/main.ts build --check"
   },
   "dependencies": {
+    "@clockwork-kitten/crux": "0.1.0-alpha.2",
     "jsonc-parser": "^3.3.1",
     "markdownlint": "^0.38.0",
     "mdast-util-from-markdown": "^2.0.3",

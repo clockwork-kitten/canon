@@ -27,6 +27,10 @@ describe("parseCheckArgs", () => {
       globs: ["**/*.md"],
       referenceIgnore: [],
       references: true,
+      lockPath: undefined,
+      policyPath: undefined,
+      profile: undefined,
+      json: false,
     });
   });
 
@@ -36,6 +40,10 @@ describe("parseCheckArgs", () => {
       globs: ["docs/**/*.md", "README.md"],
       referenceIgnore: [],
       references: true,
+      lockPath: undefined,
+      policyPath: undefined,
+      profile: undefined,
+      json: false,
     });
   });
 
@@ -54,6 +62,24 @@ describe("parseCheckArgs", () => {
         "--reference-ignore=docs/x.md",
       ]).referenceIgnore,
     ).toEqual(["ops/", "docs/x.md"]);
+  });
+
+  it("parses explicit lock, effective policy, profile, and JSON output", () => {
+    expect(
+      parseCheckArgs([
+        "--lock",
+        ".conform/lock.json",
+        "--policy=effective-policy.jsonc",
+        "--profile",
+        "static",
+        "--json",
+      ]),
+    ).toMatchObject({
+      lockPath: ".conform/lock.json",
+      policyPath: "effective-policy.jsonc",
+      profile: "static",
+      json: true,
+    });
   });
 
   it("throws on a missing --config value or unknown flag", () => {
@@ -104,6 +130,12 @@ describe("runCheck", () => {
     expect(await runCheck(["**/*.md"], dir)).toBe(0);
   });
 
+  it("does not interpret source-language comments as Markdown", async () => {
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src", "comment.ts"), "// no heading\n");
+    expect(await runCheck(["src/**/*.ts"], dir)).toBe(0);
+  });
+
   it("returns 1 when a file violates a rule", async () => {
     writeFileSync(join(dir, "bad.md"), "no heading\n");
     expect(await runCheck(["**/*.md"], dir)).toBe(1);
@@ -117,6 +149,32 @@ describe("runCheck", () => {
 
   it("returns 2 on bad arguments", async () => {
     expect(await runCheck(["--config"], dir)).toBe(2);
+  });
+
+  it("fails an unlocked CI profile but permits explicit local unlocked use", async () => {
+    writeFileSync(join(dir, "ok.md"), "# Title\n\nGood.\n");
+    expect(await runCheck(["--profile", "static"], dir)).toBe(1);
+    expect(await runCheck(["--profile", "local"], dir)).toBe(0);
+  });
+
+  it("emits canonical JSON for an explicit local unlocked run", async () => {
+    writeFileSync(join(dir, "ok.md"), "# Title\n\nGood.\n");
+    const output = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+
+    expect(await runCheck(["--profile", "local", "--json"], dir)).toBe(0);
+    const result = JSON.parse(
+      output.mock.calls.map(([chunk]) => String(chunk)).join(""),
+    ) as { classification: string; completionState: string };
+    expect(result).toMatchObject({
+      classification: "pass",
+      completionState: "unlocked",
+    });
+  });
+
+  it("requires a resolved policy alongside a lock", async () => {
+    expect(await runCheck(["--lock", "lock.json"], dir)).toBe(2);
   });
 
   it("applies a repo config override (extends:false loosens rules)", async () => {

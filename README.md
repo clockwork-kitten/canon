@@ -148,8 +148,11 @@ repository revision.
 
 The effective-policy hash excludes the derived baseline, which records that hash itself.
 For locked runs, the supplied effective-policy hash must match the lock; the lock
-authority is responsible for resolving and verifying the policy inputs. Canon
-does not replace that authority with its unlocked-local hash calculation.
+authority is responsible for resolving the input objects, and Canon independently
+recomputes the hash from the resolved policy, profile, exception ledger, and
+repository policy before comparing it with both the supplied hash and lock.
+This rejects changed policy contents even when the caller leaves the original
+hash strings unchanged.
 API callers supplying exception records should set `policySourcePath` to their
 repository-relative source so invalid or removed rule references can be reported
 as integrity findings; the CLI uses the `--policy` file as that source.

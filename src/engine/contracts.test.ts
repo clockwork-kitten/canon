@@ -271,33 +271,27 @@ describe("Crux Canon contracts", () => {
     );
   });
 
-  it("rejects unlocked policy content that no longer matches its declared hash", () => {
-    const effectivePolicy = makeEffectivePolicy();
-    const policyHash = hashEffectivePolicy({
-      policy: effectivePolicy.policy,
-      profile: effectivePolicy.profile,
-    });
-    const tamperedPolicy = {
-      ...effectivePolicy,
-      effectivePolicyHash: policyHash,
-      policy: { ...effectivePolicy.policy, policyVersion: "tampered" },
-    };
-    const result = createCanonicalResult({
-      ...makeOptions(tamperedPolicy),
-      lock: undefined,
-    });
+  it.each([false, true])(
+    "rejects altered policy content when locked=%s",
+    (locked) => {
+      const effectivePolicy = makeEffectivePolicy();
+      const policyHash = hashEffectivePolicy({
+        policy: effectivePolicy.policy,
+        profile: effectivePolicy.profile,
+      });
+      const tamperedPolicy = {
+        ...effectivePolicy,
+        effectivePolicyHash: policyHash,
+        policy: { ...effectivePolicy.policy, policyVersion: "tampered" },
+      };
+      const result = createCanonicalResult(
+        makeOptions(tamperedPolicy, locked ? makeLock(policyHash) : undefined),
+      );
 
-    expect(result.completionState).toBe("compatibility-failure");
-    expect(result.classification).toBe("fail");
-  });
-
-  it("uses the lock authority's effective-policy hash for locked inputs", () => {
-    const effectivePolicy = { ...makeEffectivePolicy(), effectivePolicyHash: HASH };
-    const result = createCanonicalResult(
-      makeOptions(effectivePolicy, makeLock(HASH)),
-    );
-    expect(result.completionState).toBe("complete");
-  });
+      expect(result.completionState).toBe("compatibility-failure");
+      expect(result.classification).toBe("fail");
+    },
+  );
 
   it("excludes the derived baseline from the effective-policy hash", () => {
     const effectivePolicy = makeEffectivePolicy();

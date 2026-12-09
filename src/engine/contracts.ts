@@ -209,8 +209,8 @@ export function selectDocumentationFiles(
 }
 
 /**
- * Hash a resolved effective-policy object for an unlocked local invocation.
- * Locked integrations must pass the hash supplied by their lock authority.
+ * Hash resolved policy inputs. Derived baseline data is excluded because it
+ * references this hash; locked callers compare the result with their lock.
  */
 export function hashEffectivePolicy(
   effectivePolicy: Omit<CanonEffectivePolicy, "effectivePolicyHash">,
@@ -346,9 +346,8 @@ export function createCanonicalResult(
     effectivePolicyHash: declaredPolicyHash,
     ...resolvedEffectivePolicy
   } = options.effectivePolicy;
-  const policyHashMatches =
-    options.lock !== undefined ||
-    hashEffectivePolicy(resolvedEffectivePolicy) === declaredPolicyHash;
+  const resolvedPolicyHash = hashEffectivePolicy(resolvedEffectivePolicy);
+  const policyHashMatches = resolvedPolicyHash === declaredPolicyHash;
   const profileMatches =
     options.profile === options.effectivePolicy.profile.profileId;
   const lockState = !profileMatches || !policyHashMatches

@@ -2,7 +2,7 @@
 
 Standalone **documentation-repo conformance** tool for the clockwork-kitten studio: markdown lint,
 reference integrity, and `llms.txt` generation over one pinned mdast/GFM parser and one config —
-with schema-aware entry operations and cross-repo intake to come.
+with explicit Crux engine contracts and Canon-owned documentation dispositions.
 
 `canon` runs on any documentation repo by itself, and is invoked by
 [`conform`](https://github.com/clockwork-kitten/standards) as one tool in the studio's global check
@@ -114,6 +114,61 @@ export default defineConfig({
 ```
 
 Set `extends: false` to opt out of the baseline and use only the rules you declare.
+
+## Crux engine contract
+
+Canon consumes the published `@clockwork-kitten/crux@0.1.0-alpha.2` package at the exact version
+recorded in `package.json` and `bun.lock`. The package supplies the policy records, Canon vector
+catalog, migration dispositions, JSON Schemas, and generated types; Canon does not copy or redefine
+those records.
+
+The public `getManifest()` exposes Canon's engine manifest, and `checkDocumentation()` accepts an
+explicit parsed `lock` and resolved `effectivePolicy`. It does not discover Conform or silently
+resolve repository policy. Standalone and integrated callers use the same check API and therefore
+produce the same Canon findings, dispositions, and classification for the same lock, policy,
+environment, scope, and run metadata. Lock validation rejects a different Crux version or integrity,
+a second Crux package, a Canon manifest mismatch, and an effective-policy hash mismatch.
+
+The `canon check` command accepts a lock and a JSONC file containing the resolved effective-policy
+object:
+
+```sh
+node node_modules/@clockwork-kitten/canon/src/cli/main.ts check \
+  --lock .conform/lock.json --policy .conform/effective-policy.jsonc \
+  --profile static --json
+```
+
+`--json` emits the canonical `EngineResult`. For an unlocked local run, use
+`canon check --profile local --json`; the result is explicitly `unlocked`. A CI profile such as
+`static` or `full` without a lock returns a failing classification and exit code. The policy file
+contains the explicit `effectivePolicyHash`, Crux `policy`, selected `profile`, and any repository
+policy, exception ledger, or baseline objects used by that resolution.
+Canonical CLI output requires a Git `HEAD` or a valid `GITHUB_SHA` for its
+repository revision.
+
+The effective-policy hash excludes the derived baseline, which records that hash itself.
+For locked runs, the supplied effective-policy hash must match the lock; the lock
+authority is responsible for resolving the input objects, and Canon independently
+recomputes the hash from the resolved policy, profile, exception ledger, and
+repository policy before comparing it with both the supplied hash and lock.
+This rejects changed policy contents even when the caller leaves the original
+hash strings unchanged.
+API callers supplying exception records should set `policySourcePath` to their
+repository-relative source so invalid or removed rule references can be reported
+as integrity findings; the CLI uses the `--policy` file as that source.
+
+Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Canon's `canon` executable
+uses Bun, so a lock-driven CI check must invoke the TypeScript entry point with Node as shown above;
+a Bun verdict is reported as `unsupported` and fails rather than claiming a supported environment.
+
+Canon only selects Markdown documentation files for the engine API. It does not scan TypeScript or
+other source files, so source-language comments cannot become Canon findings. Code fences remain
+part of their containing Markdown document and are not handed to a source-code engine. In canonical
+mode, legacy markdownlint suppression directives are integrity failures, not aliases; fenced examples
+are not directives. The published
+Crux Canon records are still `proposed`; the manifest therefore claims no implemented rule IDs.
+Proposed findings are `not-enforced`, while an applicable rule absent from the Canon manifest is
+reported as `unimplemented` and fails the canonical CI result.
 
 ## Development
 

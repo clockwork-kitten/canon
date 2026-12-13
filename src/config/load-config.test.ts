@@ -66,6 +66,18 @@ describe("loadConfigFile", () => {
     writeFileSync(path, "[1, 2, 3]");
     await expect(loadConfigFile(path)).rejects.toBeInstanceOf(ConfigError);
   });
+
+  it.each([
+    '{"references":{"ignore":"missing/"} }',
+    '{"references":{"unknown":true}}',
+    '{"unknown":true}',
+    '{"markdownlint":{"extends":"external-config.json"}}',
+    '{"llms":{"project":"Docs","summary":"Summary","sections":[],"extra":true}}',
+  ])("rejects configs outside the published field shapes: %s", async (jsonc) => {
+    const path = join(dir, "canon.config.jsonc");
+    writeFileSync(path, jsonc);
+    await expect(loadConfigFile(path)).rejects.toThrow(/Canon schema/);
+  });
 });
 
 describe("resolveConfig", () => {

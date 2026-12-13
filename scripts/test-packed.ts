@@ -1,10 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -35,26 +33,26 @@ const installedPackage = join(
 
 try {
   execFileSync("bun", ["run", "build:package"], { cwd: packageRoot });
-  execFileSync(
-    "bun",
-    [
-      "pm",
-      "pack",
-      "--destination",
-      tempRoot,
-      "--ignore-scripts",
-      "--quiet",
-    ],
-    { cwd: packageRoot },
+  const packedOutput = execFileSync(
+    "npm",
+    ["pack", "--ignore-scripts", "--json", "--pack-destination", tempRoot],
+    { cwd: packageRoot, encoding: "utf8" },
   );
-  const tarballName = readdirSync(tempRoot).find((name) => name.endsWith(".tgz"));
-  if (!tarballName) {
-    throw new Error("Bun did not create the Canon package tarball");
+  const packedPackages: unknown = JSON.parse(packedOutput);
+  const packageMetadata = Array.isArray(packedPackages)
+    ? packedPackages[0] as unknown
+    : undefined;
+  if (
+    !Array.isArray(packedPackages) ||
+    packedPackages.length !== 1 ||
+    !isRecord(packageMetadata) ||
+    typeof packageMetadata.filename !== "string" ||
+    typeof packageMetadata.integrity !== "string"
+  ) {
+    throw new Error("npm did not return one packed Canon tarball and SRI");
   }
-  tarball = join(tempRoot, tarballName);
-  const canonIntegrity = `sha512-${
-    createHash("sha512").update(readFileSync(tarball)).digest("base64")
-  }`;
+  tarball = join(tempRoot, packageMetadata.filename);
+  const canonIntegrity = packageMetadata.integrity;
   mkdirSync(installedPackage, { recursive: true });
   execFileSync("tar", [
     "-xzf",
@@ -94,7 +92,11 @@ try {
   writeFileSync(join(consumerRoot, "README.md"), "# Packed consumer\n");
   writeFileSync(
     join(consumerRoot, "package.json"),
-    JSON.stringify({ private: true, type: "module" }),
+    JSON.stringify({
+      private: true,
+      type: "module",
+      dependencies: { "@clockwork-kitten/crux": "0.1.0-alpha.2" },
+    }),
   );
   const binDirectory = join(consumerRoot, "node_modules", ".bin");
   mkdirSync(binDirectory, { recursive: true });
@@ -176,4 +178,8 @@ try {
   }
 } finally {
   rmSync(tempRoot, { force: true, recursive: true });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

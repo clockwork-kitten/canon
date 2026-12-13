@@ -1,12 +1,24 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import type { EngineResult, PolicyLock } from "@clockwork-kitten/crux/types";
-import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import {
+  parse as parseJsonc,
+  type ParseError,
+} from "jsonc-parser";
 
 import {
   ConfigError,
@@ -45,7 +57,10 @@ export const DEFAULT_GLOBS = ["**/*.md"] as const;
 
 const USAGE =
   "usage: canon check [globs...] [--config <path>] [--no-references] [--reference-ignore <substr>] [--lock <path> --policy <path>] [--profile <id>] [--json]";
-const CANON_SOURCE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const CANON_PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const CANON_RUNTIME_ENTRY = fileURLToPath(import.meta.url);
+const CANON_PACKAGE_NAME = "@clockwork-kitten/canon";
+const CANON_REGISTRY_URL = "https://registry.npmjs.org/";
 const SHA512_SRI_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
 /** Parsed arguments for `canon check`. */
@@ -266,7 +281,7 @@ async function runCanonicalCheck(
 
   const engine = lock
     ? lockEngineIdentity(lock, cwd)
-    : getWorkspaceEngineIdentity(CANON_SOURCE_ROOT);
+    : getWorkspaceEngineIdentity(CANON_PACKAGE_ROOT);
   const result = await checkDocumentation({
     command: "check",
     effectivePolicy,
@@ -391,26 +406,11 @@ function lockEngineIdentity(
   cwd: string,
 ): EngineResult["engine"] {
   const manifest = getManifest();
-  const installedIntegrity = installedCanonIntegrity(
-    cwd,
-    lock,
-    manifest.package.version,
-  );
-  const workspaceIntegrity =
-    resolve(cwd) === resolve(CANON_SOURCE_ROOT)
-      ? getWorkspaceEngineIdentity(CANON_SOURCE_ROOT).integrity
-      : undefined;
-  const integrity = installedIntegrity ?? workspaceIntegrity;
-  if (!integrity) {
-    throw new Error(
-      `Cannot verify installed Canon package integrity from ${lock.environment.packageManagerLock}`,
-    );
-  }
   return {
-    integrity,
+    integrity: installedCanonIntegrity(cwd, lock, manifest.package.version),
     manifestHash: manifest.manifestHash,
     name: "canon",
-    package: "@clockwork-kitten/canon",
+    package: CANON_PACKAGE_NAME,
     version: manifest.package.version,
   };
 }
@@ -419,12 +419,36 @@ function installedCanonIntegrity(
   cwd: string,
   lock: PolicyLock,
   version: string,
-): string | undefined {
-  const lockPath = join(cwd, lock.environment.packageManagerLock);
-  if (!existsSync(lockPath)) return undefined;
-  const parsed: unknown = JSON.parse(readFileSync(lockPath, "utf8"));
-  if (!isRecord(parsed) || !isRecord(parsed.packages)) return undefined;
+): string {
+  if (lock.components.canon.package.registryUrl !== CANON_REGISTRY_URL) {
+    throw new Error(
+      `Canon lock registry must be ${CANON_REGISTRY_URL}`,
+    );
+  }
+  if (
+    resolve(CANON_RUNTIME_ENTRY) !==
+    resolve(CANON_PACKAGE_ROOT, "dist/cli/main.js")
+  ) {
+    throw new Error(
+      "Locked standalone checks require Canon's compiled package entry point",
+    );
+  }
 
+  const lockPath = join(cwd, lock.environment.packageManagerLock);
+  if (!existsSync(lockPath)) {
+    throw new Error(`Cannot find package-manager lockfile: ${lockPath}`);
+  }
+  const parseErrors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(
+    readFileSync(lockPath, "utf8"),
+    parseErrors,
+    { allowTrailingComma: true },
+  );
+  if (parseErrors.length > 0 || !isRecord(parsed) || !isRecord(parsed.packages)) {
+    throw new Error(`Invalid package-manager lockfile: ${lockPath}`);
+  }
+
+  let declaredIntegrity: string | undefined;
   if (lock.environment.packageManagerLock === "bun.lock") {
     const packageEntry = parsed.packages[CANON_PACKAGE_NAME];
     const packageId = `${CANON_PACKAGE_NAME}@${version}`;
@@ -436,33 +460,99 @@ function installedCanonIntegrity(
       typeof packageEntry[3] !== "string" ||
       !SHA512_SRI_PATTERN.test(packageEntry[3])
     ) {
-      return undefined;
+      throw new Error(
+        `Canon ${version} package integrity is missing from bun.lock`,
+      );
     }
-    return packageEntry[3];
+    declaredIntegrity = packageEntry[3];
+  } else {
+    const packageEntries = Object.entries(parsed.packages).filter(
+      ([path]) =>
+        path === `node_modules/${CANON_PACKAGE_NAME}` ||
+        path.endsWith(`/node_modules/${CANON_PACKAGE_NAME}`),
+    );
+    if (packageEntries.length !== 1) {
+      throw new Error("Canon must resolve to one package-lock entry");
+    }
+    const entry = packageEntries[0]?.[1];
+    if (
+      !isRecord(entry) ||
+      entry.version !== version ||
+      typeof entry.integrity !== "string" ||
+      !SHA512_SRI_PATTERN.test(entry.integrity) ||
+      typeof entry.resolved !== "string" ||
+      new URL(entry.resolved).origin !==
+        new URL(CANON_REGISTRY_URL).origin
+    ) {
+      throw new Error("Canon package-lock entry does not match the public npm package");
+    }
+    declaredIntegrity = entry.integrity;
   }
 
-  const packageEntries = Object.entries(parsed.packages).filter(
-    ([path]) =>
-      path === `node_modules/${CANON_PACKAGE_NAME}` ||
-      path.endsWith(`/node_modules/${CANON_PACKAGE_NAME}`),
-  );
-  if (packageEntries.length !== 1) return undefined;
-  const entry = packageEntries[0]?.[1];
-  if (
-    !isRecord(entry) ||
-    entry.version !== version ||
-    typeof entry.integrity !== "string" ||
-    !SHA512_SRI_PATTERN.test(entry.integrity) ||
-    typeof entry.resolved !== "string" ||
-    new URL(entry.resolved).origin !==
-      new URL(lock.components.canon.package.registryUrl).origin
-  ) {
-    return undefined;
+  const runtimeIntegrity = packedRuntimeIntegrity(version);
+  if (runtimeIntegrity !== declaredIntegrity) {
+    throw new Error(
+      "Executing Canon package contents do not match package-manager lock integrity",
+    );
   }
-  return entry.integrity;
+  if (runtimeIntegrity !== lock.components.canon.package.integrity) {
+    throw new Error("Executing Canon package integrity does not match the Crux lock");
+  }
+  return runtimeIntegrity;
 }
 
-const CANON_PACKAGE_NAME = "@clockwork-kitten/canon";
+function packedRuntimeIntegrity(version: string): string {
+  const packageJsonPath = join(CANON_PACKAGE_ROOT, "package.json");
+  const packageJson: unknown = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+  if (
+    !isRecord(packageJson) ||
+    packageJson.name !== CANON_PACKAGE_NAME ||
+    packageJson.version !== version ||
+    !isRecord(packageJson.publishConfig) ||
+    packageJson.publishConfig.registry !== CANON_REGISTRY_URL
+  ) {
+    throw new Error("Executing Canon package metadata does not match its public identity");
+  }
+
+  const destination = mkdtempSync(join(tmpdir(), "canon-runtime-integrity-"));
+  try {
+    let output: string;
+    try {
+      output = execFileSync(
+        "npm",
+        [
+          "pack",
+          "--ignore-scripts",
+          "--json",
+          "--pack-destination",
+          destination,
+        ],
+        {
+          cwd: CANON_PACKAGE_ROOT,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (error) {
+      throw new Error("Cannot verify Canon package contents with npm pack", {
+        cause: error,
+      });
+    }
+    const packed: unknown = JSON.parse(output);
+    if (
+      !Array.isArray(packed) ||
+      packed.length !== 1 ||
+      !isRecord(packed[0]) ||
+      typeof packed[0].integrity !== "string" ||
+      !SHA512_SRI_PATTERN.test(packed[0].integrity)
+    ) {
+      throw new Error("npm pack did not return one valid Canon package SRI");
+    }
+    return packed[0].integrity;
+  } finally {
+    rmSync(destination, { force: true, recursive: true });
+  }
+}
 
 function isEffectivePolicy(value: unknown): value is CanonEffectivePolicy {
   if (!isRecord(value) || !isRecord(value.policy) || !isRecord(value.profile)) {

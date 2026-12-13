@@ -126,7 +126,7 @@ export async function loadConfigFile(path: string): Promise<CanonConfig> {
       throw new ConfigError(`Invalid JSONC in config file: ${path}`);
     }
     if (!isConfigModule(parsed)) {
-      throw new ConfigError(`Config file must contain an object: ${path}`);
+      throw new ConfigError(`Config file does not match the Canon schema: ${path}`);
     }
     return parsed;
   }
@@ -205,5 +205,73 @@ export function resolveLlmsConfig(
 }
 
 function isConfigModule(value: unknown): value is CanonConfig {
-  return isPlainObject(value);
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyKeys(value, ["extends", "llms", "markdownlint", "references"]) ||
+    (value.extends !== undefined && typeof value.extends !== "boolean")
+  ) {
+    return false;
+  }
+
+  if (
+    value.markdownlint !== undefined &&
+    (!isPlainObject(value.markdownlint) ||
+      !Object.entries(value.markdownlint).every(([key, setting]) =>
+        isValidMarkdownlintSetting(key, setting)
+      ))
+  ) {
+    return false;
+  }
+
+  if (
+    value.references !== undefined &&
+    (!isPlainObject(value.references) ||
+      !hasOnlyKeys(value.references, ["ignore"]) ||
+      (value.references.ignore !== undefined &&
+        (!Array.isArray(value.references.ignore) ||
+          !value.references.ignore.every(isNonEmptyString))))
+  ) {
+    return false;
+  }
+
+  return value.llms === undefined || isValidLlmsConfig(value.llms);
+}
+
+function isValidMarkdownlintSetting(key: string, value: unknown): boolean {
+  if (key === "$schema") return typeof value === "string";
+  if (key === "extends") return false;
+  return typeof value === "boolean" || isPlainObject(value);
+}
+
+function isValidLlmsConfig(value: unknown): boolean {
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyKeys(value, ["output", "project", "sections", "summary"]) ||
+    !isNonEmptyString(value.project) ||
+    !isNonEmptyString(value.summary) ||
+    (value.output !== undefined && !isNonEmptyString(value.output)) ||
+    !Array.isArray(value.sections)
+  ) {
+    return false;
+  }
+
+  return value.sections.every(
+    (section) =>
+      isPlainObject(section) &&
+      hasOnlyKeys(section, ["prefix", "shallow", "title"]) &&
+      isNonEmptyString(section.title) &&
+      (section.prefix === undefined || typeof section.prefix === "string") &&
+      (section.shallow === undefined || typeof section.shallow === "boolean"),
+  );
+}
+
+function hasOnlyKeys(
+  value: PlainObject,
+  allowedKeys: readonly string[],
+): boolean {
+  return Object.keys(value).every((key) => allowedKeys.includes(key));
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }

@@ -21,44 +21,24 @@ guarantee intact is the whole point of the tool.
 
 ## Install
 
-canon is published privately to **GitHub Packages** as `@clockwork-kitten/canon`, scoped to the
-clockwork-kitten org. The package ships compiled Node ESM, declarations, and a Node CLI; verdict
-runs support Node.js 24 and 26. Bun is used for Canon development and packaging, not as the runtime
-for locked verdicts.
+The approved publication target is public npm as `@clockwork-kitten/canon`. The package ships
+compiled Node ESM, declarations, and a Node CLI; verdict runs support Node.js 24 and 26. Bun is
+used for Canon development and packaging, not as the runtime for locked verdicts.
 
-Consumers add a committed `.npmrc` that maps the scope to the GitHub Packages registry:
-
-```ini
-# .npmrc
-@clockwork-kitten:registry=https://npm.pkg.github.com
-```
-
-Then install (pin to a version):
+After the public package is released, install and pin a version:
 
 ```sh
-bun add -D @clockwork-kitten/canon        # latest
-bun add -D @clockwork-kitten/canon@0.1.0  # pinned
+npm install --save-dev @clockwork-kitten/canon@0.1.0
 ```
 
-**Auth.** GitHub Packages requires a token even for reads:
+The release workflow targets npm's trusted publishing with provenance. Before the first public
+release, an npm administrator must configure the package's trusted publisher for this repository
+and workflow, and the scoped package must be available on npm. This external release gate cannot be
+verified from a local package build; until it is configured, publication is not ready.
 
-- **CI:** the consuming workflow reads with the auto-scoped `GITHUB_TOKEN` — add
-  `permissions: { packages: read }` to the job, and grant the canon package access to the
-  consuming repo (or make the package org-internal so all org repos can read it).
-- **Local dev:** add a personal token with the `read:packages` scope to your `~/.npmrc` once:
-
-  ```ini
-  # ~/.npmrc
-  //npm.pkg.github.com/:_authToken=<YOUR_READ_PACKAGES_TOKEN>
-  ```
-
-`conform` consumes canon this way (one tool among the studio's global check); any pure-documentation
-repo can depend on it directly. Releases are cut deliberately by the `release` workflow, which tags,
-publishes a GitHub Release, and publishes the package to GitHub Packages (see [ROADMAP.md](ROADMAP.md)).
-
-> Moving to public npm later is a ~2-line change: drop `publishConfig.registry` from
-> `package.json`, swap the publish token in `release.yml`, and delete the registry line from
-> consumers' `.npmrc`. No package rename — the `@clockwork-kitten/canon` name is unchanged.
+`conform` consumes Canon as a pinned package dependency; any pure-documentation repo can use the
+same public package. Releases are cut deliberately by the `release` workflow (see
+[ROADMAP.md](ROADMAP.md)).
 
 ## Usage
 
@@ -161,8 +141,10 @@ Locked Canon checks bind the resolved markdownlint and reference settings to the
 the public API; `--no-references`, extra `--reference-ignore` values, unrecorded configs, or
 config-derived options that differ from that record produce an integrity failure. Conform remains
 the authority that verifies lock input provenance, package registry/SRI, and the installed
-dependency graph; Canon checks its runtime package name/version/manifest against the lock and
-recomputes the supplied effective-policy hash.
+dependency graph. The standalone CLI requires the compiled package entry, re-packs its executing
+package contents with `npm pack --ignore-scripts`, and compares that SRI with both lock records;
+it fails closed if npm or matching package-manager evidence is unavailable. Canon also checks its
+runtime package name/version/manifest and recomputes the supplied effective-policy hash.
 
 Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Bun verdicts are reported as
 `unsupported` and fail rather than claiming a supported environment.

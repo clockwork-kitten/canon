@@ -8,14 +8,11 @@ name: release
 #   4. generates release notes and publishes a GitHub Release,
 #   5. force-moves the major-line alias tag (v0.1 for 0.x, vN for >=1.0) so
 #      consumers can pin to `@v0.1` and still receive patch releases,
-#   6. publishes the package to GitHub Packages as @clockwork-kitten/canon
-#      (private, scoped to the clockwork-kitten org), so `conform` and any docs
-#      repo can consume it as a normal dependency.
+#   6. publishes the package to public npm with provenance.
 #
-# The GitHub Packages publish uses the workflow's built-in GITHUB_TOKEN (no
-# external secret needed). It is gated on the release job so the tag + GitHub
-# Release happen first. Canon's `prepack` compiles the Node ESM package and CLI
-# before publication.
+# npm trusted publishing must be configured for this repository/workflow before
+# the first release. Publication is gated on the release job so the tag and
+# GitHub Release exist first. Canon's `prepack` compiles the Node ESM package.
 #
 # NOTE: no release has been cut yet — canon is scaffolded to v0.1.0-ready.
 
@@ -129,24 +126,26 @@ jobs:
           git push -f origin "refs/tags/$ALIAS"
           echo "Moved $ALIAS -> $VERSION"
 
-  # Publish the package to GitHub Packages after the tag + GitHub Release exist.
-  # Uses the workflow's built-in GITHUB_TOKEN (packages: write) — no external
-  # secret required — so this actually publishes on every release. Gated on the
-  # release job (needs: release) so the tag + GitHub Release happen first, and
-  # guarded on the clockwork-kitten owner as a safety valve. `bun publish`
-  # runs the package's prepack build and ships the compiled Node distribution.
+  # Publish to public npm with provenance after the tag + GitHub Release exist.
+  # npm trusted publishing must be configured for this repository/workflow.
   publish:
     needs: release
     if: ${{ github.repository_owner == 'clockwork-kitten' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ inputs.version }}
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -171,15 +170,6 @@ jobs:
           fi
           echo "package.json version matches $VERSION"
 
-      - name: Publish to GitHub Packages
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          {
-            printf '@clockwork-kitten:registry=https://npm.pkg.github.com\n'
-            printf '//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN"
-          } > "$HOME/.npmrc"
-          bun publish
-          echo "Published @clockwork-kitten/canon to GitHub Packages."
+      - name: Publish to public npm with provenance
+        run: npm publish --provenance --access public
 

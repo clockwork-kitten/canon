@@ -45,7 +45,7 @@ import {
 
 const HASH = "a".repeat(64);
 const SRI = `sha512-${Buffer.from(HASH).toString("base64")}`;
-const CANON_REGISTRY_URL = "https://npm.pkg.github.com/";
+const CANON_REGISTRY_URL = "https://registry.npmjs.org/";
 const manifest = getManifest();
 const engine: EngineResult["engine"] = {
   integrity: SRI,
@@ -452,10 +452,96 @@ describe("Crux Canon contracts", () => {
     expect(result.classification).toBe("fail");
   });
 
+  it("applies deprecated unimplemented rules only within matching selector scope", () => {
+    const [existingRule] = CANON_EXISTING_BEHAVIOR.rules;
+    if (!existingRule) throw new Error("Crux policy has no rules");
+    const rule: Policy["rules"][number] = {
+      ...existingRule,
+      defaultSeverity: "error",
+      deprecated: { version: "0.1.0", date: "2026-01-01" },
+      lifecycle: "deprecated",
+      selectors: {
+        ...existingRule.selectors,
+        exclude: ["**/generated/**", "**/vendor/**"],
+        include: ["docs/**/*.md"],
+        repositoryShapes: ["typescript-package"],
+      },
+    };
+    const effectivePolicy = makeEffectivePolicy({
+      ...CANON_EXISTING_BEHAVIOR,
+      rules: [rule],
+    });
+
+    function resultFor(paths: string[], declaredShape = "typescript-package") {
+      const lock = makeLock(effectivePolicy.effectivePolicyHash);
+      lock.repository.declaredShape = declaredShape;
+      return createCanonicalResult({
+        ...makeOptions(effectivePolicy, lock),
+        scope: { kind: "paths", paths },
+      });
+    }
+
+    expect(resultFor(["docs/guide.md"])).toMatchObject({
+      classification: "fail",
+      completionState: "integrity-failure",
+      findings: [
+        expect.objectContaining({
+          lifecycle: "deprecated",
+          ruleId: rule.ruleId,
+          state: "unimplemented",
+        }),
+      ],
+    });
+    for (const paths of [
+      ["docs/generated/guide.md"],
+      ["README.md"],
+      ["src/index.ts"],
+    ]) {
+      expect(resultFor(paths).findings).toHaveLength(0);
+    }
+    expect(resultFor(["docs/guide.md"], "other-shape").findings).toHaveLength(
+      0,
+    );
+  });
+
+  it("keeps an llms-only path in scope for applicable unimplemented rules", () => {
+    const [existingRule] = CANON_EXISTING_BEHAVIOR.rules;
+    if (!existingRule) throw new Error("Crux policy has no rules");
+    const rule: Policy["rules"][number] = {
+      ...existingRule,
+      defaultSeverity: "error",
+      deprecated: { version: "0.1.0", date: "2026-01-01" },
+      lifecycle: "deprecated",
+      selectors: {
+        ...existingRule.selectors,
+        exclude: [],
+        include: ["llms.txt"],
+        repositoryShapes: ["typescript-package"],
+      },
+    };
+    const effectivePolicy = makeEffectivePolicy({
+      ...CANON_EXISTING_BEHAVIOR,
+      rules: [rule],
+    });
+    const result = createCanonicalResult({
+      ...makeOptions(effectivePolicy),
+      scope: { kind: "paths", paths: ["llms.txt"] },
+    });
+
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        lifecycle: "deprecated",
+        ruleId: rule.ruleId,
+        state: "unimplemented",
+      }),
+    );
+    expect(result.completionState).toBe("integrity-failure");
+  });
+
   it("cannot complete a clean repository with an active unimplemented llms rule", async () => {
     const directory = mkdtempSync(join(tmpdir(), "canon-unimplemented-"));
     try {
-      writeFileSync(join(directory, "README.md"), "# Valid\n");
+      writeFileSync(join(directory, "llms.txt"), "# Index\n");
       const llmsRule = CANON_EXISTING_BEHAVIOR.rules.find(
         (rule) => rule.ruleId === "crux/docs/llms-index",
       );
@@ -469,6 +555,10 @@ describe("Crux Canon contracts", () => {
             ...llmsRule,
             defaultSeverity: "error",
             lifecycle: "error",
+            selectors: {
+              ...llmsRule.selectors,
+              include: ["llms.txt"],
+            },
           },
         ],
       };
@@ -479,7 +569,7 @@ describe("Crux Canon contracts", () => {
           effectivePolicy,
           makeLock(effectivePolicy.effectivePolicyHash),
         ),
-        files: ["README.md"],
+        files: ["llms.txt"],
         markdownlint: config.markdownlint,
         references: true,
         referenceIgnore: config.references.ignore,
@@ -594,164 +684,43 @@ describe("Crux Canon contracts", () => {
     });
   });
 
-  it("produces the same locked findings and classification through CLI and API", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "canon-locked-parity-"));
-    const stdout = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation(() => true);
-    vi.stubEnv("GITHUB_SHA", "a".repeat(40));
+  it("fails locked CLI checks from the uncompiled source entry point", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "canon-source-lock-"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      writeFileSync(join(directory, "README.md"), "Missing heading\n");
-      writeFileSync(
-        join(directory, "bun.lock"),
-        JSON.stringify({
-          packages: {
-            "@clockwork-kitten/canon": [
-              "@clockwork-kitten/canon@0.1.0",
-              "",
-              {},
-              SRI,
-            ],
-          },
-        }),
-      );
       const effectivePolicy = makeEffectivePolicy();
-      const lock = makeLock(effectivePolicy.effectivePolicyHash);
-      const nodeMajor = Number.parseInt(
-        process.versions.node.split(".")[0] ?? "",
-        10,
+      writeFileSync(join(directory, "README.md"), "# Valid\n");
+      writeFileSync(join(directory, "bun.lock"), "{}");
+      writeFileSync(
+        join(directory, "lock.json"),
+        JSON.stringify(makeLock(effectivePolicy.effectivePolicyHash)),
       );
-      if (nodeMajor === 24 || nodeMajor === 26) {
-        lock.environment.nodeMajor = nodeMajor;
-      }
-      if (process.platform === "linux" || process.platform === "darwin") {
-        lock.environment.operatingSystem = process.platform;
-      }
-      writeFileSync(join(directory, "lock.json"), JSON.stringify(lock));
       writeFileSync(
         join(directory, "policy.json"),
         JSON.stringify(effectivePolicy),
       );
-      const exitCode = await runCheck(
-        [
-          "--lock",
-          "lock.json",
-          "--policy",
-          "policy.json",
-          "--profile",
-          "static",
-          "--json",
-        ],
-        directory,
-      );
-      const standalone = JSON.parse(
-        stdout.mock.calls.map(([chunk]) => String(chunk)).join(""),
-      ) as EngineResult;
-      const config = await resolveConfig({ cwd: directory });
-      const integrated = await checkDocumentation({
-        command: standalone.command,
-        effectivePolicy,
-        engine: standalone.engine,
-        environment: standalone.environment,
-        files: ["README.md"],
-        lock,
-        markdownlint: config.markdownlint,
-        profile: standalone.profile,
-        referenceIgnore: config.references.ignore,
-        repository: standalone.repository,
-        repositoryRoot: directory,
-        runId: standalone.runId,
-        scope: standalone.scope,
-      });
 
-      expect(standalone.findings).not.toHaveLength(0);
-      expect(standalone.findings).toEqual(integrated.findings);
-      expect(standalone.classification).toBe(integrated.classification);
-      expect(standalone.completionState).toBe(integrated.completionState);
-      expect(exitCode).toBe(standalone.classification === "fail" ? 1 : 0);
-
-      stdout.mockClear();
-      const overriddenExitCode = await runCheck(
-        [
-          "--lock",
-          "lock.json",
-          "--policy",
-          "policy.json",
-          "--profile",
-          "static",
-          "--no-references",
-          "--json",
-        ],
-        directory,
+      expect(
+        await runCheck(
+          [
+            "--lock",
+            "lock.json",
+            "--policy",
+            "policy.json",
+            "--profile",
+            "static",
+            "--json",
+          ],
+          directory,
+        ),
+      ).toBe(2);
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "Locked standalone checks require Canon's compiled package entry point",
+        ),
       );
-      const overriddenStandalone = JSON.parse(
-        stdout.mock.calls.map(([chunk]) => String(chunk)).join(""),
-      ) as EngineResult;
-      const overriddenIntegrated = await checkDocumentation({
-        command: overriddenStandalone.command,
-        effectivePolicy,
-        engine: overriddenStandalone.engine,
-        environment: overriddenStandalone.environment,
-        files: ["README.md"],
-        lock,
-        markdownlint: config.markdownlint,
-        references: false,
-        profile: overriddenStandalone.profile,
-        referenceIgnore: config.references.ignore,
-        repository: overriddenStandalone.repository,
-        repositoryRoot: directory,
-        runId: overriddenStandalone.runId,
-        scope: overriddenStandalone.scope,
-      });
-
-      expect(overriddenExitCode).toBe(1);
-      expect(overriddenStandalone.findings).toEqual(
-        overriddenIntegrated.findings,
-      );
-      expect(overriddenStandalone).toMatchObject({
-        classification: "fail",
-        completionState: "integrity-failure",
-      });
-      writeFileSync(
-        join(directory, "bun.lock"),
-        JSON.stringify({ packages: {} }),
-      );
-      const errors = vi
-        .spyOn(console, "error")
-        .mockImplementation(() => undefined);
-      try {
-        expect(
-          await runCheck(
-            [
-              "--lock",
-              "lock.json",
-              "--policy",
-              "policy.json",
-              "--profile",
-              "static",
-              "--json",
-            ],
-            directory,
-          ),
-        ).toBe(2);
-        expect(errors).toHaveBeenCalledWith(
-          expect.stringContaining(
-            "Cannot verify installed Canon package integrity from bun.lock",
-          ),
-        );
-      } finally {
-        errors.mockRestore();
-      }
-      if (
-        (nodeMajor === 24 || nodeMajor === 26) &&
-        (process.platform === "linux" || process.platform === "darwin") &&
-        !process.versions.bun
-      ) {
-        expect(standalone.completionState).toBe("complete");
-      }
     } finally {
-      stdout.mockRestore();
-      vi.unstubAllEnvs();
+      errors.mockRestore();
       rmSync(directory, { force: true, recursive: true });
     }
   });
@@ -876,7 +845,7 @@ describe("Crux Canon contracts", () => {
     packageVersionMismatch.components.canon.package.version = "0.2.0";
     const packageRegistryMismatch = makeLock();
     packageRegistryMismatch.components.canon.package.registryUrl =
-      "https://registry.npmjs.org/";
+      "https://npm.pkg.github.com/";
     const invalidPackageIntegrity = makeLock();
     invalidPackageIntegrity.components.canon.package.integrity = "not-sri";
     const incompatible = createCanonicalResult(

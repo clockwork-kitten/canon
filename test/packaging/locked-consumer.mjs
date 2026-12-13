@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { applyEdits, modify, parse as parseJsonc } from "jsonc-parser";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 
 import {
@@ -31,10 +33,7 @@ assert.ok(canonIntegrity, "Packed Canon SRI is provided");
 const packageRecord = (name, version, integrity = testIntegrity) => ({
   integrity,
   name,
-  registryUrl:
-    name === "@clockwork-kitten/canon"
-      ? "https://npm.pkg.github.com/"
-      : "https://registry.npmjs.org/",
+  registryUrl: "https://registry.npmjs.org/",
   version,
 });
 const environment = {
@@ -104,25 +103,40 @@ const lock = {
 
 writeFileSync("README.md", "# Packed consumer\n");
 writeFileSync("policy.json", JSON.stringify(effectivePolicy));
+writeFileSync(
+  "package.json",
+  JSON.stringify({
+    private: true,
+    type: "module",
+    dependencies: { "@clockwork-kitten/crux": "0.1.0-alpha.2" },
+  }),
+);
 const config = await resolveConfig({ cwd: process.cwd(), stable: true });
 
 async function runParity(packageManagerLock) {
   lock.environment.packageManagerLock = packageManagerLock;
   if (packageManagerLock === "bun.lock") {
     rmSync("package-lock.json", { force: true });
-    writeFileSync(
-      "bun.lock",
-      JSON.stringify({
-        packages: {
-          "@clockwork-kitten/canon": [
-            `@clockwork-kitten/canon@${manifest.package.version}`,
-            "",
-            {},
-            canonIntegrity,
-          ],
-        },
-      }),
+    execFileSync("bun", ["install", "--lockfile-only", "--no-progress"], {
+      cwd: process.cwd(),
+      stdio: "ignore",
+    });
+    const bunLock = readFileSync("bun.lock", "utf8");
+    const parseErrors = [];
+    parseJsonc(bunLock, parseErrors, { allowTrailingComma: true });
+    assert.equal(parseErrors.length, 0, "Bun generated valid JSONC");
+    const edits = modify(
+      bunLock,
+      ["packages", "@clockwork-kitten/canon"],
+      [
+        `@clockwork-kitten/canon@${manifest.package.version}`,
+        "",
+        {},
+        canonIntegrity,
+      ],
+      { formattingOptions: { insertSpaces: true, tabSize: 2 } },
     );
+    writeFileSync("bun.lock", applyEdits(bunLock, edits));
   } else {
     rmSync("bun.lock", { force: true });
     writeFileSync(
@@ -134,7 +148,7 @@ async function runParity(packageManagerLock) {
           "node_modules/@clockwork-kitten/canon": {
             version: manifest.package.version,
             resolved:
-              "https://npm.pkg.github.com/@clockwork-kitten/canon/-/canon.tgz",
+              "https://registry.npmjs.org/@clockwork-kitten/canon/-/canon-0.1.0.tgz",
             integrity: canonIntegrity,
           },
         },
@@ -200,3 +214,39 @@ async function runParity(packageManagerLock) {
 
 await runParity("bun.lock");
 await runParity("package-lock.json");
+
+const cliExecutable = join(
+  process.cwd(),
+  "node_modules",
+  "@clockwork-kitten",
+  "canon",
+  "dist",
+  "cli",
+  "main.js",
+);
+const originalExecutable = readFileSync(cliExecutable);
+try {
+  writeFileSync(cliExecutable, `${originalExecutable}\n// modified executable\n`);
+  const tampered = spawnSync(
+    process.execPath,
+    [
+      cliPath,
+      "check",
+      "--lock",
+      "lock.json",
+      "--policy",
+      "policy.json",
+      "--profile",
+      "static",
+      "--json",
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_SHA: "a".repeat(40) },
+    },
+  );
+  assert.equal(tampered.status, 2);
+  assert.match(tampered.stderr, /do not match package-manager lock integrity/);
+} finally {
+  writeFileSync(cliExecutable, originalExecutable);
+}

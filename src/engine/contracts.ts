@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join, matchesGlob, relative, resolve, sep } from "node:path";
 import { visit } from "unist-util-visit";
 
 import type {
@@ -93,7 +93,7 @@ const REFERENCE_RULE_ID = "crux/docs/reference-integrity";
 const CANON_ENGINE_NAME = "@clockwork-kitten/canon";
 const CRUX_ENGINE_PACKAGE = "@clockwork-kitten/crux";
 const CRUX_REGISTRY_URL = "https://registry.npmjs.org/";
-const CANON_REGISTRY_URL = new URL(canonPackage.publishConfig.registry).href;
+const CANON_REGISTRY_URL = "https://registry.npmjs.org/";
 const SRI_SHA512_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const SUPPORTED_NODE_MAJORS = [24, 26] as const;
 const SUPPORTED_OPERATING_SYSTEMS = ["linux", "darwin"] as const;
@@ -101,6 +101,7 @@ const SUPPORTED_PACKAGE_MANAGER_LOCKS = [
   "package-lock.json",
   "bun.lock",
 ] as const;
+const APPLICABLE_RULE_LIFECYCLES = new Set(["warn", "error", "deprecated"]);
 const DOCUMENTATION_FILE_PATTERN = /\.md$/i;
 const LEGACY_SUPPRESSION_PATTERN =
   /<!--\s*markdownlint-(?:disable|enable|capture|restore|configure)\b/gi;
@@ -312,8 +313,24 @@ export async function checkDocumentation(
   return createCanonicalResult({
     ...options,
     diagnostics,
-    scope: { ...options.scope, paths: files },
+    scope: {
+      ...options.scope,
+      paths: selectPolicyScopePaths([...options.scope.paths, ...options.files]),
+    },
   });
+}
+
+function selectPolicyScopePaths(paths: readonly string[]): string[] {
+  return [
+    ...new Set(
+      paths
+        .filter(
+          (path) =>
+            DOCUMENTATION_FILE_PATTERN.test(path) || path === "llms.txt",
+        )
+        .map(normalizeRepositoryPath),
+    ),
+  ].toSorted();
 }
 
 function unimplementedRuleDiagnostics(
@@ -326,10 +343,7 @@ function unimplementedRuleDiagnostics(
   return options.effectivePolicy.policy.rules.flatMap((rule) => {
     if (
       rule.owner !== "canon" ||
-      (rule.lifecycle !== "warn" && rule.lifecycle !== "error") ||
-      !rule.selectors.include.some(
-        (pattern) => pattern.endsWith(".md") || pattern === "llms.txt",
-      ) ||
+      !APPLICABLE_RULE_LIFECYCLES.has(rule.lifecycle) ||
       manifest.implementedRuleIds.includes(rule.ruleId) ||
       diagnosedRuleIds.has(rule.ruleId)
     ) {
@@ -337,14 +351,13 @@ function unimplementedRuleDiagnostics(
     }
     const applicablePath = options.scope.paths.find(
       (path) =>
-        (DOCUMENTATION_FILE_PATTERN.test(path) || path === "llms.txt") &&
-        !isExcludedByRule(path, rule.selectors.exclude),
+        rule.selectors.include.some((pattern) => matchesGlob(path, pattern)) &&
+        !rule.selectors.exclude.some((pattern) => matchesGlob(path, pattern)),
     );
     if (!applicablePath) return [];
     const shape = options.lock?.repository.declaredShape;
     if (
-      shape &&
-      rule.selectors.repositoryShapes.length > 0 &&
+      shape !== undefined &&
       !rule.selectors.repositoryShapes.includes(shape)
     ) {
       return [];
@@ -369,16 +382,6 @@ function unimplementedRuleDiagnostics(
         summary: `Applicable ${rule.lifecycle} rule is absent from Canon's implemented manifest.`,
       },
     ];
-  });
-}
-
-function isExcludedByRule(
-  path: string,
-  patterns: readonly string[],
-): boolean {
-  return patterns.some((pattern) => {
-    const segment = /^\*\*\/([^/]+)\/\*\*$/.exec(pattern)?.[1];
-    return segment !== undefined && path.split("/").includes(segment);
   });
 }
 

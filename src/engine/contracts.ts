@@ -25,9 +25,14 @@ import canonVectors from "@clockwork-kitten/crux/vectors/canon" with {
 };
 import canonPackage from "../../package.json" with { type: "json" };
 
-import type { MarkdownlintConfig } from "../config/types.ts";
+import type { CanonConfig, MarkdownlintConfig } from "../config/types.ts";
 import type { CheckReferencesOptions } from "../lint/references.ts";
 
+import { STUDIO_MARKDOWNLINT_BASELINE } from "../config/baseline.ts";
+import {
+  resolveMarkdownlintConfig,
+  resolveReferencesConfig,
+} from "../config/resolve.ts";
 import { checkReferences } from "../lint/references.ts";
 import { lintFiles } from "../lint/markdown.ts";
 import { parseMarkdown } from "../lint/parse.ts";
@@ -88,6 +93,8 @@ const REFERENCE_RULE_ID = "crux/docs/reference-integrity";
 const CANON_ENGINE_NAME = "@clockwork-kitten/canon";
 const CRUX_ENGINE_PACKAGE = "@clockwork-kitten/crux";
 const CRUX_REGISTRY_URL = "https://registry.npmjs.org/";
+const CANON_REGISTRY_URL = new URL(canonPackage.publishConfig.registry).href;
+const SRI_SHA512_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const SUPPORTED_NODE_MAJORS = [24, 26] as const;
 const SUPPORTED_OPERATING_SYSTEMS = ["linux", "darwin"] as const;
 const SUPPORTED_PACKAGE_MANAGER_LOCKS = [
@@ -151,6 +158,10 @@ export type EngineCheckOptions = CanonRunContext & {
   markdownlint: MarkdownlintConfig;
   references?: boolean;
   referenceIgnore?: CheckReferencesOptions["ignore"];
+  repositoryConfig?: {
+    content: CanonConfig;
+    inputId: string;
+  };
   repositoryRoot: string;
 };
 
@@ -270,6 +281,7 @@ export async function checkDocumentation(
         repoRoot: options.repositoryRoot,
       });
   const diagnostics: CanonDiagnostic[] = [
+    ...lockedCheckConfigurationDiagnostics(options),
     ...findLegacySuppressions(absoluteFiles, options.repositoryRoot),
     ...markdownIssues.map((issue) => ({
       evidenceIdentity: issue.detail
@@ -297,7 +309,130 @@ export async function checkDocumentation(
     })),
   ];
 
-  return createCanonicalResult({ ...options, diagnostics });
+  return createCanonicalResult({
+    ...options,
+    diagnostics,
+    scope: { ...options.scope, paths: files },
+  });
+}
+
+function unimplementedRuleDiagnostics(
+  options: CanonResultOptions,
+  manifest: CanonManifest,
+): CanonDiagnostic[] {
+  const diagnosedRuleIds = new Set(
+    options.diagnostics.map((diagnostic) => diagnostic.ruleId),
+  );
+  return options.effectivePolicy.policy.rules.flatMap((rule) => {
+    if (
+      rule.owner !== "canon" ||
+      (rule.lifecycle !== "warn" && rule.lifecycle !== "error") ||
+      !rule.selectors.include.some(
+        (pattern) => pattern.endsWith(".md") || pattern === "llms.txt",
+      ) ||
+      manifest.implementedRuleIds.includes(rule.ruleId) ||
+      diagnosedRuleIds.has(rule.ruleId)
+    ) {
+      return [];
+    }
+    const applicablePath = options.scope.paths.find(
+      (path) =>
+        (DOCUMENTATION_FILE_PATTERN.test(path) || path === "llms.txt") &&
+        !isExcludedByRule(path, rule.selectors.exclude),
+    );
+    if (!applicablePath) return [];
+    const shape = options.lock?.repository.declaredShape;
+    if (
+      shape &&
+      rule.selectors.repositoryShapes.length > 0 &&
+      !rule.selectors.repositoryShapes.includes(shape)
+    ) {
+      return [];
+    }
+    const disabled = options.effectivePolicy.repositoryPolicy?.severityOverrides
+      .some(
+        (override) =>
+          override.ruleId === rule.ruleId &&
+          override.owner === "canon" &&
+          override.severity === "disabled",
+      );
+    if (disabled) return [];
+
+    return [
+      {
+        evidenceIdentity: `unimplemented:${rule.ruleId}`,
+        fixStatus: "not-fixable",
+        path: options.policySourcePath ?? applicablePath,
+        remediation: rule.remediation,
+        ruleId: rule.ruleId,
+        structuralAnchor: `unimplemented:${rule.ruleId}`,
+        summary: `Applicable ${rule.lifecycle} rule is absent from Canon's implemented manifest.`,
+      },
+    ];
+  });
+}
+
+function isExcludedByRule(
+  path: string,
+  patterns: readonly string[],
+): boolean {
+  return patterns.some((pattern) => {
+    const segment = /^\*\*\/([^/]+)\/\*\*$/.exec(pattern)?.[1];
+    return segment !== undefined && path.split("/").includes(segment);
+  });
+}
+
+function lockedCheckConfigurationDiagnostics(
+  options: EngineCheckOptions,
+): CanonDiagnostic[] {
+  if (!options.lock) return [];
+
+  const configInput = options.lock.effectivePolicyInputs?.filter(
+    (input) => input.kind === "repository-config",
+  ) ?? [];
+  const repositoryConfig = options.repositoryConfig;
+  const expectedMarkdownlint = repositoryConfig
+    ? resolveMarkdownlintConfig(repositoryConfig.content)
+    : STUDIO_MARKDOWNLINT_BASELINE;
+  const expectedIgnore = repositoryConfig
+    ? resolveReferencesConfig(repositoryConfig.content).ignore
+    : [];
+  const normalizedInputId = repositoryConfig
+    ? normalizeRepositoryPath(repositoryConfig.inputId)
+    : undefined;
+  const configInputMatches = repositoryConfig
+    ? configInput.some(
+        (input) =>
+          input.inputId === normalizedInputId &&
+          input.contentHash === hashCanonicalJson(repositoryConfig.content),
+      )
+    : configInput.length === 0;
+  const optionsMatch =
+    options.references !== false &&
+    canonicalJson(options.markdownlint) === canonicalJson(expectedMarkdownlint) &&
+    canonicalJson(options.referenceIgnore ?? []) ===
+      canonicalJson(expectedIgnore);
+
+  if (configInputMatches && optionsMatch) return [];
+
+  return [
+    {
+      evidenceIdentity: "locked-check-configuration-mismatch",
+      fixStatus: "not-fixable",
+      integrityFailure: true,
+      path:
+        normalizedInputId ??
+        options.scope.paths[0] ??
+        options.policySourcePath ??
+        "canon.config.jsonc",
+      remediation:
+        "Use the repository configuration recorded in the lock without verdict-changing overrides.",
+      ruleId: CANONICAL_RULE_ID,
+      structuralAnchor: "locked-check-configuration-mismatch",
+      summary:
+        "Locked Canon check options do not match the repository configuration recorded in the lock.",
+    },
+  ];
 }
 
 function findLegacySuppressions(
@@ -356,7 +491,11 @@ export function createCanonicalResult(
       ? validateLock(options.lock, options)
       : undefined;
   const findings = applyDispositions(
-    [...options.diagnostics, ...invalidExceptionDiagnostics(options)],
+    [
+      ...options.diagnostics,
+      ...unimplementedRuleDiagnostics(options, manifest),
+      ...invalidExceptionDiagnostics(options),
+    ],
     options,
   ).toSorted(compareFindings);
   const completionState: EngineResult["completionState"] =
@@ -785,11 +924,16 @@ function validateLock(
   const exactCanon =
     canon.package.name === CANON_ENGINE_NAME &&
     canon.package.version === manifest.package.version &&
+    canon.package.registryUrl === CANON_REGISTRY_URL &&
+    SRI_SHA512_PATTERN.test(canon.package.integrity) &&
+    canon.componentId === "canon" &&
+    canon.role === "engine" &&
+    canon.verdictProducing === true &&
     canon.manifestHash === manifest.manifestHash &&
+    options.engine.integrity === canon.package.integrity &&
     options.engine.package === CANON_ENGINE_NAME &&
     options.engine.name === "canon" &&
     options.engine.version === manifest.package.version &&
-    options.engine.integrity === canon.package.integrity &&
     options.engine.manifestHash === manifest.manifestHash;
   const sameEnvironment =
     lock.environment.nodeMajor === options.environment.nodeMajor &&

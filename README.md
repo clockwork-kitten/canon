@@ -22,8 +22,9 @@ guarantee intact is the whole point of the tool.
 ## Install
 
 canon is published privately to **GitHub Packages** as `@clockwork-kitten/canon`, scoped to the
-clockwork-kitten org. It runs its TypeScript directly under Bun, so there is no build step — the
-`canon` binary works straight from the installed source.
+clockwork-kitten org. The package ships compiled Node ESM, declarations, and a Node CLI; verdict
+runs support Node.js 24 and 26. Bun is used for Canon development and packaging, not as the runtime
+for locked verdicts.
 
 Consumers add a committed `.npmrc` that maps the scope to the GitHub Packages registry:
 
@@ -97,23 +98,22 @@ one writer, IDs are stable and re-running either step is idempotent.
 ## Configuration
 
 canon ships the studio markdownlint baseline as its default. A repo overrides it with a
-`canon.config.ts` (or `.jsonc`) at its root, deep-merged over the baseline:
+`canon.config.jsonc` at its root, deep-merged over the baseline:
 
-```ts
-import { defineConfig } from "@clockwork-kitten/canon";
-
-export default defineConfig({
-  markdownlint: { MD013: { line_length: 120 } }, // deep-merged over the baseline
-  references: { ignore: ["ops/docs/"] }, // backtick paths that live in another repo
-  llms: {
-    project: "My Docs",
-    summary: "One-line description rendered as the llms.txt blockquote.",
-    sections: [{ prefix: "", title: "Documentation" }],
-  },
-});
+```jsonc
+{
+  "markdownlint": { "MD013": { "line_length": 120 } },
+  "references": { "ignore": ["ops/docs/"] },
+  "llms": {
+    "project": "My Docs",
+    "summary": "One-line description rendered as the llms.txt blockquote.",
+    "sections": [{ "prefix": "", "title": "Documentation" }]
+  }
+}
 ```
 
 Set `extends: false` to opt out of the baseline and use only the rules you declare.
+Executable TypeScript configuration is unsupported; static checks never load repository code.
 
 ## Crux engine contract
 
@@ -129,11 +129,10 @@ produce the same Canon findings, dispositions, and classification for the same l
 environment, scope, and run metadata. Lock validation rejects a different Crux version or integrity,
 a second Crux package, a Canon manifest mismatch, and an effective-policy hash mismatch.
 
-The `canon check` command accepts a lock and a JSONC file containing the resolved effective-policy
-object:
+The installed Node CLI and public imports target the compiled package:
 
 ```sh
-node node_modules/@clockwork-kitten/canon/src/cli/main.ts check \
+canon check \
   --lock .conform/lock.json --policy .conform/effective-policy.jsonc \
   --profile static --json
 ```
@@ -157,9 +156,16 @@ API callers supplying exception records should set `policySourcePath` to their
 repository-relative source so invalid or removed rule references can be reported
 as integrity findings; the CLI uses the `--policy` file as that source.
 
-Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Canon's `canon` executable
-uses Bun, so a lock-driven CI check must invoke the TypeScript entry point with Node as shown above;
-a Bun verdict is reported as `unsupported` and fails rather than claiming a supported environment.
+Locked Canon checks bind the resolved markdownlint and reference settings to the
+`repository-config` input record. Pass the same `repositoryConfig: { inputId, content }` through
+the public API; `--no-references`, extra `--reference-ignore` values, unrecorded configs, or
+config-derived options that differ from that record produce an integrity failure. Conform remains
+the authority that verifies lock input provenance, package registry/SRI, and the installed
+dependency graph; Canon checks its runtime package name/version/manifest against the lock and
+recomputes the supplied effective-policy hash.
+
+Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Bun verdicts are reported as
+`unsupported` and fail rather than claiming a supported environment.
 
 Canon only selects Markdown documentation files for the engine API. It does not scan TypeScript or
 other source files, so source-language comments cannot become Canon findings. Code fences remain
@@ -176,6 +182,7 @@ reported as `unimplemented` and fails the canonical CI result.
 bun install
 bun run test        # vitest with an 80% coverage gate
 bun run typecheck   # tsc --noEmit
+bun run test:package # packed Node import and CLI consumer test
 bun run check       # canon check, dogfooded on this repo
 bun run check:llms  # verify llms.txt is up to date
 ```

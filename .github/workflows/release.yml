@@ -14,8 +14,8 @@ name: release
 #
 # The GitHub Packages publish uses the workflow's built-in GITHUB_TOKEN (no
 # external secret needed). It is gated on the release job so the tag + GitHub
-# Release happen first. canon runs its TypeScript directly under Bun, so the
-# published `bin` resolves with no build step.
+# Release happen first. Canon's `prepack` compiles the Node ESM package and CLI
+# before publication.
 #
 # NOTE: no release has been cut yet — canon is scaffolded to v0.1.0-ready.
 
@@ -133,9 +133,8 @@ jobs:
   # Uses the workflow's built-in GITHUB_TOKEN (packages: write) — no external
   # secret required — so this actually publishes on every release. Gated on the
   # release job (needs: release) so the tag + GitHub Release happen first, and
-  # guarded on the clockwork-kitten owner as a safety valve. canon runs its
-  # TypeScript directly under Bun, so there is no build — `bun publish` ships the
-  # source.
+  # guarded on the clockwork-kitten owner as a safety valve. `bun publish`
+  # runs the package's prepack build and ships the compiled Node distribution.
   publish:
     needs: release
     if: ${{ github.repository_owner == 'clockwork-kitten' }}
@@ -156,6 +155,9 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Build Node package
+        run: bun run build:package
 
       - name: Verify package.json version matches the release tag
         env:

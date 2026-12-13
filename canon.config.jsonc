@@ -1,0 +1,10 @@
+{
+  // canon llms generates this repository's documentation index.
+  "llms": {
+    "project": "Clockwork Kitten — canon",
+    "sections": [{ "prefix": "", "title": "Documentation" }],
+    "summary": "Standalone documentation-repo conformance for the clockwork-kitten studio: markdown lint, reference integrity, and llms.txt generation over one pinned mdast/GFM parser and one config."
+  },
+  // The characterization corpus intentionally carries one unresolved external reference.
+  "references": { "ignore": ["characterization-external/"] }
+}

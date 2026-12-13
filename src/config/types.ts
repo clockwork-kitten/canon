@@ -1,8 +1,8 @@
 import type { Configuration } from "markdownlint";
 
 /**
- * A `canon` configuration, as authored in `canon.config.ts` or
- * `canon.config.jsonc` at a documentation repo's root.
+ * A `canon` configuration, as authored in `canon.config.jsonc` at a
+ * documentation repo's root.
  *
  * Carries markdown-lint settings, reference-checker settings, and the optional
  * `llms.txt` generator config. The linter and the structural operations read
@@ -75,8 +75,7 @@ export type ReferencesConfig = {
 };
 
 /**
- * Identity helper giving repo authors type-checking and editor completion when
- * writing a `canon.config.ts`.
+ * Identity helper for TypeScript callers constructing a Canon configuration.
  */
 export function defineConfig(config: CanonConfig): CanonConfig {
   return config;

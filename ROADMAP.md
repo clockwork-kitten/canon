@@ -83,9 +83,9 @@ the invariants. Carried over from the standards roadmap's v0.7.
 
 - canon is published privately to **GitHub Packages** as `@clockwork-kitten/canon`
   (scoped to the clockwork-kitten org, staying private until a later move to
-  public npm). It runs its TypeScript directly under Bun, so the published package
-  ships source — no build/`dist` step — and the `canon` bin resolves without
-  compilation.
+  public npm). Development uses Bun, while the published package contains
+  compiled Node ESM, declarations, and the Node `canon` CLI; locked verdicts
+  support Node.js 24 and 26.
 - Consume it as a normal dependency. Add a committed `.npmrc` mapping the scope
   (`@clockwork-kitten:registry=https://npm.pkg.github.com`), then
   `bun add @clockwork-kitten/canon` (or pinned, e.g. `@0.1.0`). CI reads with the

@@ -1,7 +1,7 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,7 @@ import {
 import {
   CANON_EXISTING_BEHAVIOR,
   checkDocumentation,
+  getManifest,
   getWorkspaceEngineIdentity,
   hashEffectivePolicy,
   selectDocumentationFiles,
@@ -45,6 +46,7 @@ export const DEFAULT_GLOBS = ["**/*.md"] as const;
 const USAGE =
   "usage: canon check [globs...] [--config <path>] [--no-references] [--reference-ignore <substr>] [--lock <path> --policy <path>] [--profile <id>] [--json]";
 const CANON_SOURCE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const SHA512_SRI_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
 /** Parsed arguments for `canon check`. */
 export type CheckArgs = {
@@ -165,9 +167,18 @@ export async function runCheck(argv: string[], cwd: string): Promise<number> {
     return 2;
   }
 
+  const canonicalMode =
+    args.json ||
+    args.lockPath !== undefined ||
+    args.policyPath !== undefined ||
+    args.profile !== undefined;
   let resolved;
   try {
-    resolved = await resolveConfig({ configPath: args.configPath, cwd });
+    resolved = await resolveConfig({
+      configPath: args.configPath,
+      cwd,
+      stable: canonicalMode,
+    });
   } catch (error) {
     if (error instanceof ConfigError) {
       console.error(error.message);
@@ -177,12 +188,7 @@ export async function runCheck(argv: string[], cwd: string): Promise<number> {
   }
 
   const files = selectDocumentationFiles(expandGlobs(args.globs, cwd));
-  if (
-    args.json ||
-    args.lockPath !== undefined ||
-    args.policyPath !== undefined ||
-    args.profile !== undefined
-  ) {
+  if (canonicalMode) {
     try {
       return await runCanonicalCheck(args, files, resolved, cwd);
     } catch (error) {
@@ -259,7 +265,7 @@ async function runCanonicalCheck(
   }
 
   const engine = lock
-    ? lockEngineIdentity(lock)
+    ? lockEngineIdentity(lock, cwd)
     : getWorkspaceEngineIdentity(CANON_SOURCE_ROOT);
   const result = await checkDocumentation({
     command: "check",
@@ -288,6 +294,14 @@ async function runCanonicalCheck(
       ...args.referenceIgnore,
     ],
     references: args.references,
+    ...(config.config && config.configPath
+      ? {
+          repositoryConfig: {
+            content: config.config,
+            inputId: relative(cwd, config.configPath).replaceAll("\\", "/"),
+          },
+        }
+      : {}),
     repository: {
       revision: repositoryRevision(cwd),
     },
@@ -372,16 +386,83 @@ function readPolicyLock(path: string): PolicyLock {
   return parsed;
 }
 
-function lockEngineIdentity(lock: PolicyLock): EngineResult["engine"] {
-  const component = lock.components.canon;
+function lockEngineIdentity(
+  lock: PolicyLock,
+  cwd: string,
+): EngineResult["engine"] {
+  const manifest = getManifest();
+  const installedIntegrity = installedCanonIntegrity(
+    cwd,
+    lock,
+    manifest.package.version,
+  );
+  const workspaceIntegrity =
+    resolve(cwd) === resolve(CANON_SOURCE_ROOT)
+      ? getWorkspaceEngineIdentity(CANON_SOURCE_ROOT).integrity
+      : undefined;
+  const integrity = installedIntegrity ?? workspaceIntegrity;
+  if (!integrity) {
+    throw new Error(
+      `Cannot verify installed Canon package integrity from ${lock.environment.packageManagerLock}`,
+    );
+  }
   return {
-    integrity: component.package.integrity,
-    manifestHash: component.manifestHash,
+    integrity,
+    manifestHash: manifest.manifestHash,
     name: "canon",
-    package: component.package.name,
-    version: component.package.version,
+    package: "@clockwork-kitten/canon",
+    version: manifest.package.version,
   };
 }
+
+function installedCanonIntegrity(
+  cwd: string,
+  lock: PolicyLock,
+  version: string,
+): string | undefined {
+  const lockPath = join(cwd, lock.environment.packageManagerLock);
+  if (!existsSync(lockPath)) return undefined;
+  const parsed: unknown = JSON.parse(readFileSync(lockPath, "utf8"));
+  if (!isRecord(parsed) || !isRecord(parsed.packages)) return undefined;
+
+  if (lock.environment.packageManagerLock === "bun.lock") {
+    const packageEntry = parsed.packages[CANON_PACKAGE_NAME];
+    const packageId = `${CANON_PACKAGE_NAME}@${version}`;
+    if (
+      !Array.isArray(packageEntry) ||
+      typeof packageEntry[0] !== "string" ||
+      (packageEntry[0] !== packageId &&
+        !packageEntry[0].startsWith(`${packageId}(`)) ||
+      typeof packageEntry[3] !== "string" ||
+      !SHA512_SRI_PATTERN.test(packageEntry[3])
+    ) {
+      return undefined;
+    }
+    return packageEntry[3];
+  }
+
+  const packageEntries = Object.entries(parsed.packages).filter(
+    ([path]) =>
+      path === `node_modules/${CANON_PACKAGE_NAME}` ||
+      path.endsWith(`/node_modules/${CANON_PACKAGE_NAME}`),
+  );
+  if (packageEntries.length !== 1) return undefined;
+  const entry = packageEntries[0]?.[1];
+  if (
+    !isRecord(entry) ||
+    entry.version !== version ||
+    typeof entry.integrity !== "string" ||
+    !SHA512_SRI_PATTERN.test(entry.integrity) ||
+    typeof entry.resolved !== "string" ||
+    new URL(entry.resolved).origin !==
+      new URL(lock.components.canon.package.registryUrl).origin
+  ) {
+    return undefined;
+  }
+  return entry.integrity;
+}
+
+const CANON_PACKAGE_NAME = "@clockwork-kitten/canon";
 
 function isEffectivePolicy(value: unknown): value is CanonEffectivePolicy {
   if (!isRecord(value) || !isRecord(value.policy) || !isRecord(value.profile)) {

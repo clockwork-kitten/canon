@@ -150,6 +150,21 @@ describe("runCheck", () => {
     expect(await runCheck(["**/*.md"], dir)).toBe(2);
   });
 
+  it("does not execute TypeScript config in canonical mode", async () => {
+    writeFileSync(
+      join(dir, "canon.config.ts"),
+      'throw new Error("executed"); export default {};',
+    );
+
+    expect(await runCheck(["--profile", "local"], dir)).toBe(2);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("require schema-valid JSONC"),
+    );
+    expect(console.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("executed"),
+    );
+  });
+
   it("returns 2 on bad arguments", async () => {
     expect(await runCheck(["--config"], dir)).toBe(2);
   });

@@ -1,7 +1,6 @@
 import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import type {
   CanonConfig,
@@ -17,7 +16,7 @@ export class ConfigError extends Error {
   override name = "ConfigError";
 }
 
-/** Config filenames tried at a repo root, in precedence order. */
+/** Config filenames tried at a repo root, with executable formats rejected. */
 export const CONFIG_FILENAMES = [
   "canon.config.ts",
   "canon.config.mts",
@@ -29,6 +28,8 @@ export const CONFIG_FILENAMES = [
 
 /** The effective configuration for a run, plus where it came from. */
 export type ResolvedConfig = {
+  config: CanonConfig | undefined;
+  configPath: string | undefined;
   /** The `llms.txt` generator config, or `undefined` when the repo declares none. */
   llms: ResolvedLlmsConfig | undefined;
   markdownlint: MarkdownlintConfig;
@@ -104,8 +105,8 @@ export function discoverConfigPath(cwd: string): string | undefined {
 }
 
 /**
- * Load and parse a single canon config file. Throws {@link ConfigError} if the
- * file cannot be imported/parsed or does not export a config object.
+ * Parse a JSONC config file without executing repository code.
+ * Throws {@link ConfigError} for invalid or executable config formats.
  */
 export async function loadConfigFile(path: string): Promise<CanonConfig> {
   if (/\.jsonc?$/.test(path)) {
@@ -129,20 +130,9 @@ export async function loadConfigFile(path: string): Promise<CanonConfig> {
     }
     return parsed;
   }
-
-  let mod: { default?: unknown };
-  try {
-    mod = (await import(pathToFileURL(path).href)) as { default?: unknown };
-  } catch (error) {
-    throw new ConfigError(`Could not import config file: ${path}`, {
-      cause: error,
-    });
-  }
-  const candidate = mod.default ?? mod;
-  if (!isConfigModule(candidate)) {
-    throw new ConfigError(`Config file must export a config object: ${path}`);
-  }
-  return candidate;
+  throw new ConfigError(
+    `Executable TypeScript config is unsupported; migrate to JSONC: ${path}`,
+  );
 }
 
 /**
@@ -154,8 +144,9 @@ export async function loadConfigFile(path: string): Promise<CanonConfig> {
 export async function resolveConfig(options: {
   configPath?: string | undefined;
   cwd: string;
+  stable?: boolean;
 }): Promise<ResolvedConfig> {
-  const { configPath, cwd } = options;
+  const { configPath, cwd, stable = false } = options;
   const path = configPath
     ? isAbsolute(configPath)
       ? configPath
@@ -164,6 +155,8 @@ export async function resolveConfig(options: {
 
   if (!path) {
     return {
+      config: undefined,
+      configPath: undefined,
       llms: undefined,
       markdownlint: { ...STUDIO_MARKDOWNLINT_BASELINE },
       references: { ignore: [] },
@@ -171,8 +164,15 @@ export async function resolveConfig(options: {
     };
   }
 
+  if (stable && !/\.jsonc?$/.test(path)) {
+    throw new ConfigError(
+      `Stable Canon runs require schema-valid JSONC config: ${path}`,
+    );
+  }
   const config = await loadConfigFile(path);
   return {
+    config,
+    configPath: path,
     llms: resolveLlmsConfig(config),
     markdownlint: resolveMarkdownlintConfig(config),
     references: resolveReferencesConfig(config),

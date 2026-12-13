@@ -23,21 +23,26 @@
   },
   "type": "module",
   "bin": {
-    "canon": "./src/cli/main.ts"
+    "canon": "./dist/cli/main.js"
   },
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"
   },
   "files": [
-    "src/**/*.ts",
-    "!src/**/*.test.ts"
+    "dist"
   ],
   "scripts": {
+    "build:package": "tsc -p tsconfig.build.json",
+    "prepack": "bun run build:package",
+    "test:package": "bun scripts/test-packed.ts",
     "test": "vitest run --coverage",
     "test:characterization": "vitest run test/characterization/canon-v0.1.0/characterization.test.ts",
     "test:update-characterization": "UPDATE_CHARACTERIZATION=1 vitest run test/characterization/canon-v0.1.0/characterization.test.ts",

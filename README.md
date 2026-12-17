@@ -125,7 +125,7 @@ Executable TypeScript configuration is unsupported; static checks never load rep
 
 ## Crux engine contract
 
-Canon consumes the published `@clockwork-kitten/crux@0.1.0-alpha.2` package at the exact version
+Canon consumes the published `@clockwork-kitten/crux@0.1.0-alpha.3` package at the exact version
 recorded in `package.json` and `bun.lock`. The package supplies the policy records, Canon vector
 catalog, migration dispositions, JSON Schemas, and generated types; Canon does not copy or redefine
 those records.
@@ -174,8 +174,9 @@ package contents with `npm pack --ignore-scripts`, and compares that SRI with bo
 it fails closed if npm or matching package-manager evidence is unavailable. Canon also checks its
 runtime package name/version/manifest and recomputes the supplied effective-policy hash.
 
-Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Bun verdicts are reported as
-`unsupported` and fail rather than claiming a supported environment.
+Regenerate older locks with the exact Crux version and registry integrity recorded in `bun.lock`;
+Canon does not accept previous prereleases. Crux locks support verdicts from Node.js 24 or 26 only.
+Bun verdicts are reported as `unsupported` and fail rather than claiming a supported environment.
 
 Canon only selects Markdown documentation files for the engine API. It does not scan TypeScript or
 other source files, so source-language comments cannot become Canon findings. Code fences remain

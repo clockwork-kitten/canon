@@ -42,11 +42,11 @@ import { lintFiles } from "../lint/markdown.ts";
 import { parseMarkdown } from "../lint/parse.ts";
 
 /** Published Crux version Canon consumes. */
-export const CRUX_PACKAGE_VERSION = "0.1.0-alpha.2";
+export const CRUX_PACKAGE_VERSION = "0.1.0-alpha.3";
 
 /** The npm registry SRI for the exact published Crux package. */
 export const CRUX_PACKAGE_INTEGRITY =
-  "sha512-lOb+164amhZze/TKLZR5ARPud+RQr0NejfF57CehKnw1m6CuVbNzauJtb6bh7imunwYPTkSaFDQ8p6uCG+HBHQ==";
+  "sha512-7NWduVMDLxX1eO4iNj7B412fzJpgIEMKvzVWKGEu/vDQB8gUpayGPi4RCLU9dfAVhqCBNAHduU5UmXth1NYlbA==";
 
 /** The package record used for unlocked local Canon results. */
 export const CRUX_PACKAGE_RECORD = {

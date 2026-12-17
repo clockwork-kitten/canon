@@ -52,7 +52,7 @@ const engine: EngineResult["engine"] = {
   manifestHash: manifest.manifestHash,
   name: "canon",
   package: "@clockwork-kitten/canon",
-  version: "0.1.0",
+  version: canonPackage.version,
 };
 const environment = {
   nodeMajor: 24,
@@ -104,7 +104,7 @@ function makeLock(
         capabilities: [],
         componentId: "canon",
         manifestHash: manifest.manifestHash,
-        package: packageRecord("@clockwork-kitten/canon", "0.1.0"),
+        package: packageRecord("@clockwork-kitten/canon", canonPackage.version),
         role: "engine",
         verdictProducing: true,
       },
@@ -261,7 +261,7 @@ describe("Crux Canon contracts", () => {
     expect(manifest.package).toEqual({
       integrity: null,
       name: "@clockwork-kitten/canon",
-      version: "0.1.0",
+      version: canonPackage.version,
     });
     expect(manifest.implementedRuleIds).toEqual([]);
     expect(manifest.vectorCoverageIds).toEqual(
@@ -401,7 +401,7 @@ describe("Crux Canon contracts", () => {
       manifestHash: manifest.manifestHash,
       name: "canon",
       package: "@clockwork-kitten/canon",
-      version: "0.1.0",
+      version: canonPackage.version,
     });
     expect(workspaceIdentity.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+=*$/);
   });

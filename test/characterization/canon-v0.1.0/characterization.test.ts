@@ -372,7 +372,7 @@ describe("Canon 0.1.0 characterization", () => {
     };
     const packageJson = JSON.parse(
       readFileSync(join(CHARACTERIZATION_ROOT, "../../..", "package.json"), "utf8"),
-    ) as { name: string; version: string };
+    ) as { name: string };
     const lock = readFileSync(
       join(CHARACTERIZATION_ROOT, "../../..", "bun.lock"),
       "utf8",
@@ -394,7 +394,7 @@ describe("Canon 0.1.0 characterization", () => {
       name: packageJson.name,
       registry: "https://npm.pkg.github.com",
       sourceRevision: "7162ec763a9e99fbe4ef047e6ffb7fcfb5a8e18c",
-      version: packageJson.version,
+      version: "0.1.0",
     });
     expect(ledger.consumerDiscovery.corpus).toBe("consumers.json");
     expect(relative(CHARACTERIZATION_ROOT, CONSUMER_CORPUS_PATH)).toBe(

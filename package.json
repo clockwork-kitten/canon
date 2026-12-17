@@ -1,6 +1,6 @@
 {
   "name": "@clockwork-kitten/canon",
-  "version": "0.1.0",
+  "version": "0.2.0-alpha.1",
   "description": "Standalone documentation-repo conformance tool for the clockwork-kitten studio: markdown lint, reference integrity, and llms.txt generation over one pinned mdast/GFM parser and one config.",
   "keywords": [
     "markdown",

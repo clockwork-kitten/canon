@@ -28,12 +28,13 @@ can install Canon. Commit one lockfile and restore it with `npm ci` or `bun inst
 Run `node_modules/.bin/canon` with Node on `PATH`, not `bun --bun` or a source `.ts` entry.
 No TypeScript loader, compiler or Bun runtime is needed by adopters.
 
-After the public package is released, install and pin a version:
+After the `0.2.0-alpha.1` prerelease is published under npm's `next` tag and verified,
+pin the exact version rather than the moving tag:
 
 ```sh
-npm install --save-dev --save-exact @clockwork-kitten/canon@0.1.0
+npm install --save-dev --save-exact @clockwork-kitten/canon@0.2.0-alpha.1
 # Or, in a Bun-managed repo:
-bun add --dev --exact @clockwork-kitten/canon@0.1.0
+bun add --dev --exact @clockwork-kitten/canon@0.2.0-alpha.1
 ```
 
 The release workflow targets npm's trusted publishing with provenance. Before the first public

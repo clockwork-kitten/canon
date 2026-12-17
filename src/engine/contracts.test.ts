@@ -52,7 +52,7 @@ const engine: EngineResult["engine"] = {
   manifestHash: manifest.manifestHash,
   name: "canon",
   package: "@clockwork-kitten/canon",
-  version: "0.1.0",
+  version: canonPackage.version,
 };
 const environment = {
   nodeMajor: 24,
@@ -104,7 +104,7 @@ function makeLock(
         capabilities: [],
         componentId: "canon",
         manifestHash: manifest.manifestHash,
-        package: packageRecord("@clockwork-kitten/canon", "0.1.0"),
+        package: packageRecord("@clockwork-kitten/canon", canonPackage.version),
         role: "engine",
         verdictProducing: true,
       },
@@ -130,7 +130,7 @@ function makeLock(
         manifestHash: null,
         package: packageRecord(
           "@clockwork-kitten/crux",
-          "0.1.0-alpha.2",
+          CRUX_PACKAGE_VERSION,
           CRUX_PACKAGE_INTEGRITY,
         ),
         role: "policy",
@@ -143,7 +143,7 @@ function makeLock(
     environment: { ...environment },
     policyPackage: packageRecord(
       "@clockwork-kitten/crux",
-      "0.1.0-alpha.2",
+      CRUX_PACKAGE_VERSION,
       CRUX_PACKAGE_INTEGRITY,
     ),
     repository: {
@@ -261,7 +261,7 @@ describe("Crux Canon contracts", () => {
     expect(manifest.package).toEqual({
       integrity: null,
       name: "@clockwork-kitten/canon",
-      version: "0.1.0",
+      version: canonPackage.version,
     });
     expect(manifest.implementedRuleIds).toEqual([]);
     expect(manifest.vectorCoverageIds).toEqual(
@@ -401,7 +401,7 @@ describe("Crux Canon contracts", () => {
       manifestHash: manifest.manifestHash,
       name: "canon",
       package: "@clockwork-kitten/canon",
-      version: "0.1.0",
+      version: canonPackage.version,
     });
     expect(workspaceIdentity.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+=*$/);
   });
@@ -802,6 +802,16 @@ describe("Crux Canon contracts", () => {
     });
   });
 
+  it("rejects locks naming the previous Crux release even with the current SRI", () => {
+    const lock = makeLock();
+    lock.policyPackage.version = "0.1.0-alpha.2";
+    lock.components.crux.package.version = lock.policyPackage.version;
+    expect(createCanonicalResult(makeOptions(undefined, lock))).toMatchObject({
+      classification: "fail",
+      completionState: "compatibility-failure",
+    });
+  });
+
   it("rejects duplicate Crux instances and mismatched effective-policy hashes", () => {
     const lock = makeLock();
     lock.components.tools.push({
@@ -810,7 +820,7 @@ describe("Crux Canon contracts", () => {
       manifestHash: null,
       package: packageRecord(
         "@clockwork-kitten/crux",
-        "0.1.0-alpha.2",
+        CRUX_PACKAGE_VERSION,
         CRUX_PACKAGE_INTEGRITY,
       ),
       role: "tool",

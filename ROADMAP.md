@@ -22,7 +22,7 @@ Fresh git history; the code track is deliberately left behind in `conform`.
 | 2 | Extract the doc surface | ☑ | Pinned mdast/GFM parser, markdownlint runner (incl. `fix`/`applyFixes`), reference-integrity checker, `llms.txt` generator, deep-merge config machinery |
 | 3 | Own config, CLI, and config discovery | ☑ | `canon.config.*` via `defineConfig`; `canon check` / `canon fix` / `canon llms [--check]`; studio markdownlint baseline as default with per-repo deep-merge override |
 | 4 | Dogfood canon on itself | ☑ | canon's own markdown passes `canon check`; generates its own `llms.txt`; in-code baseline mirrored by `.markdownlint.jsonc` with a parity test |
-| 5 | CI + release scaffolding | ☑ | `ci` workflow: typecheck + tests + `canon check` + `canon llms --check`; `release` workflow present (human-triggered, not yet run). Scaffolded to `v0.1.0`-ready |
+| 5 | CI + release scaffolding | ☑ | `ci` workflow: typecheck + tests + `canon check` + `canon llms --check` + packed consumers; human-triggered `release` workflow |
 
 ## v0.2 — Event-sourced decision log (MVS)
 
@@ -97,7 +97,9 @@ the invariants. Carried over from the standards roadmap's v0.7.
   then uses the protected `npm` environment for public npm publication.
   The public matrix must verify the candidate SRI, provenance, declarations
   and installed Node behavior before adoption. See [README.md](README.md).
-- **No release is cut yet.** Release approval and public verification are pending.
+- The existing `v0.1.0` tag must not be reused. The next candidate is
+  `v0.2.0-alpha.1`. Numbered `-alpha.N` tags create GitHub prereleases and
+  publish to npm `next`; stable versions remain GitHub releases on npm `latest`.
 
 ## Open items
 

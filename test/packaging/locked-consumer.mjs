@@ -15,6 +15,7 @@ import {
 const [cliPath, packageManagerLock, canonIntegrity, source] =
   process.argv.slice(2);
 const manifest = getManifest();
+const cruxVersion = "0.1.0-alpha.3";
 const profile = CANON_EXISTING_BEHAVIOR.profiles.find(
   (candidate) => candidate.profileId === "static",
 );
@@ -79,7 +80,7 @@ const lock = {
       manifestHash: null,
       package: packageRecord(
         "@clockwork-kitten/crux",
-        "0.1.0-alpha.2",
+        cruxVersion,
         CRUX_PACKAGE_INTEGRITY,
       ),
       role: "policy",
@@ -92,7 +93,7 @@ const lock = {
   environment,
   policyPackage: packageRecord(
     "@clockwork-kitten/crux",
-    "0.1.0-alpha.2",
+    cruxVersion,
     CRUX_PACKAGE_INTEGRITY,
   ),
   repository: { declaredShape: "typescript-package", profile: "static" },

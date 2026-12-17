@@ -5,7 +5,7 @@
     "": {
       "name": "@clockwork-kitten/canon",
       "dependencies": {
-        "@clockwork-kitten/crux": "0.1.0-alpha.2",
+        "@clockwork-kitten/crux": "0.1.0-alpha.3",
         "jsonc-parser": "^3.3.1",
         "markdownlint": "^0.38.0",
         "mdast-util-from-markdown": "^2.0.3",
@@ -38,7 +38,7 @@
 
     "@bcoe/v8-coverage": ["@bcoe/v8-coverage@1.0.2", "", {}, "sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA=="],
 
-    "@clockwork-kitten/crux": ["@clockwork-kitten/crux@0.1.0-alpha.2", "", {}, "sha512-lOb+164amhZze/TKLZR5ARPud+RQr0NejfF57CehKnw1m6CuVbNzauJtb6bh7imunwYPTkSaFDQ8p6uCG+HBHQ=="],
+    "@clockwork-kitten/crux": ["@clockwork-kitten/crux@0.1.0-alpha.3", "", {}, "sha512-7NWduVMDLxX1eO4iNj7B412fzJpgIEMKvzVWKGEu/vDQB8gUpayGPi4RCLU9dfAVhqCBNAHduU5UmXth1NYlbA=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 

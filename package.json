@@ -1,6 +1,6 @@
 {
   "name": "@clockwork-kitten/canon",
-  "version": "0.1.0",
+  "version": "0.2.0-alpha.1",
   "description": "Standalone documentation-repo conformance tool for the clockwork-kitten studio: markdown lint, reference integrity, and llms.txt generation over one pinned mdast/GFM parser and one config.",
   "keywords": [
     "markdown",
@@ -62,7 +62,7 @@
     "check:build": "bun src/cli/main.ts build --check"
   },
   "dependencies": {
-    "@clockwork-kitten/crux": "0.1.0-alpha.2",
+    "@clockwork-kitten/crux": "0.1.0-alpha.3",
     "jsonc-parser": "^3.3.1",
     "markdownlint": "^0.38.0",
     "mdast-util-from-markdown": "^2.0.3",

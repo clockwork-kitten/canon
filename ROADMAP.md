@@ -84,19 +84,20 @@ the invariants. Carried over from the standards roadmap's v0.7.
 - Canon's approved publication target is public npm as `@clockwork-kitten/canon`.
   Development uses Bun, while the published package contains compiled Node ESM,
   declarations, and the Node `canon` CLI; locked verdicts support Node.js 24 and
-  26. Consumers install a pinned version from npm without a registry override.
+  26 on Linux and macOS with npm or Bun locks. Consumers install a pinned
+  version from npm without a registry override and run it with Node, not Bun.
 - Semantic-ish tags; breaking changes to a config's rules or the CLI bump the
   major. Consuming repos pin to a version and upgrade deliberately.
 - The `release` workflow targets npm trusted publishing with provenance. Before
   the first release, configure npm's trusted publisher for this repository and
   workflow and ensure the scoped package is available. This is an external
   release gate; the repo cannot verify the npm account configuration locally.
-- The `release` workflow (human-triggered `workflow_dispatch`) validates the
-  version, verifies CI is green, tags, publishes a GitHub Release, moves the
-  major-line alias, and publishes to public npm. Publication is gated on the
-  release job and the clockwork-kitten owner.
-- **No release is cut yet.** canon is scaffolded to `v0.1.0`-ready and push-button;
-  cutting the tag is a deliberate, human-approved step.
+- The human-triggered `release` workflow runs from `main`, validates the
+  version and green CI, creates an immutable version tag and GitHub Release,
+  then uses the protected `npm` environment for public npm publication.
+  The public matrix must verify the candidate SRI, provenance, declarations
+  and installed Node behavior before adoption. See [README.md](README.md).
+- **No release is cut yet.** Release approval and public verification are pending.
 
 ## Open items
 

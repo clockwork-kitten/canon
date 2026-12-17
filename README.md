@@ -22,19 +22,25 @@ guarantee intact is the whole point of the tool.
 ## Install
 
 The approved publication target is public npm as `@clockwork-kitten/canon`. The package ships
-compiled Node ESM, declarations, and a Node CLI; verdict runs support Node.js 24 and 26. Bun is
-used for Canon development and packaging, not as the runtime for locked verdicts.
+compiled ESM, TypeScript declarations and a Node CLI. Use **Node.js 24 or 26 on Linux or macOS**.
+Windows and the Bun runtime are unsupported. Both npm (`package-lock.json`) and Bun (`bun.lock`)
+can install Canon. Commit one lockfile and restore it with `npm ci` or `bun install --frozen-lockfile`.
+Run `node_modules/.bin/canon` with Node on `PATH`, not `bun --bun` or a source `.ts` entry.
+No TypeScript loader, compiler or Bun runtime is needed by adopters.
 
 After the public package is released, install and pin a version:
 
 ```sh
-npm install --save-dev @clockwork-kitten/canon@0.1.0
+npm install --save-dev --save-exact @clockwork-kitten/canon@0.1.0
+# Or, in a Bun-managed repo:
+bun add --dev --exact @clockwork-kitten/canon@0.1.0
 ```
 
 The release workflow targets npm's trusted publishing with provenance. Before the first public
-release, an npm administrator must configure the package's trusted publisher for this repository
-and workflow, and the scoped package must be available on npm. This external release gate cannot be
-verified from a local package build; until it is configured, publication is not ready.
+release, administrators must confirm the scoped package is available, protect the GitHub `npm`
+environment with required reviewers and configure npm's trusted publisher for
+`clockwork-kitten/canon`, `release.yml` and that environment. These external gates and the
+public artifact cannot be verified by a local build.
 
 `conform` consumes Canon as a pinned package dependency; any pure-documentation repo can use the
 same public package. Releases are cut deliberately by the `release` workflow (see
@@ -186,10 +192,20 @@ reported as `unimplemented` and fails the canonical CI result.
 bun install
 bun run test        # vitest with an 80% coverage gate
 bun run typecheck   # tsc --noEmit
-bun run test:package # packed Node import and CLI consumer test
+bun run test:package # isolated npm and Bun installs; Node ESM, declarations and CLI
 bun run check       # canon check, dogfooded on this repo
 bun run check:llms  # verify llms.txt is up to date
 ```
+
+The packed check runs on both supported operating systems and Node majors. It installs
+the tarball with lifecycle scripts disabled, checks types in strict NodeNext mode and runs
+the installed CLI and API. Local tarballs lack a public registry record, so only the local
+locked parity and tamper checks use fixture registry entries after the frozen install.
+After publication, the release workflow repeats the matrix against the exact public version
+with unmodified locks, compares the tarball SRI, requires SLSA provenance and runs
+`npm audit signatures`. To repeat that check from the release commit, run
+`CANON_EXPECTED_INTEGRITY='<candidate SRI>' bun run test:package --public` with the SRI
+from the original `npm pack --json`, not a value inferred from the registry.
 
 See [ROADMAP.md](ROADMAP.md) for what ships next (schema-aware entry operations and cross-repo
 intake). The frozen Canon 0.1.0 behavior and consumer inventory used to evaluate the future T0

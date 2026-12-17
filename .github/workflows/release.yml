@@ -6,9 +6,8 @@ name: release
 #   2. verifies the ci workflow is green on the target commit,
 #   3. creates + pushes the annotated version tag,
 #   4. generates release notes and publishes a GitHub Release,
-#   5. force-moves the major-line alias tag (v0.1 for 0.x, vN for >=1.0) so
-#      consumers can pin to `@v0.1` and still receive patch releases,
-#   6. publishes the package to public npm with provenance.
+#   5. publishes the package to public npm with provenance,
+#   6. verifies the public artifact across the supported matrix.
 #
 # npm trusted publishing must be configured for this repository/workflow before
 # the first release. Publication is gated on the release job so the tag and
@@ -23,16 +22,6 @@ on:
         description: 'Release version, e.g. v0.1.0 (must be vMAJOR.MINOR.PATCH).'
         required: true
         type: string
-      ref:
-        description: 'Git ref to release from.'
-        required: false
-        type: string
-        default: main
-      skip-ci-check:
-        description: 'Release even if the ci workflow is not green on the target commit (use with care).'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -40,12 +29,12 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - name: Validate version and resolve target
@@ -63,32 +52,26 @@ jobs:
             exit 1
           fi
           sha=$(git rev-parse HEAD)
-          ver="${VERSION#v}"
-          major="${ver%%.*}"
-          rest="${ver#*.}"
-          minor="${rest%%.*}"
-          if [ "$major" = "0" ]; then
-            alias="v0.${minor}"
-          else
-            alias="v${major}"
+          pkg=$(node -p "require('./package.json').version")
+          if [ "v$pkg" != "$VERSION" ]; then
+            echo "::error::package.json version does not match $VERSION"
+            exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "alias=$alias" >> "$GITHUB_OUTPUT"
-          echo "Releasing $VERSION at $sha; major-line alias: $alias"
+          echo "Releasing $VERSION at $sha"
 
       - name: Verify CI is green on the target commit
-        if: ${{ !inputs.skip-ci-check }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.check.outputs.sha }}
         run: |
           set -euo pipefail
-          conclusion=$(gh run list --workflow ci.yml --commit "$SHA" \
+          conclusion=$(gh run list --workflow ci.yml --event push --commit "$SHA" \
             --json status,conclusion \
             --jq 'map(select(.status == "completed")) | (.[0].conclusion // "none")')
           echo "Latest completed ci run for $SHA: ${conclusion}"
           if [ "$conclusion" != "success" ]; then
-            echo "::error::ci is not green on $SHA (conclusion: ${conclusion}). Re-run once ci passes, or set skip-ci-check."
+            echo "::error::ci is not green on $SHA (conclusion: ${conclusion}). Re-run once ci passes."
             exit 1
           fi
 
@@ -116,20 +99,13 @@ jobs:
             --generate-notes \
             --verify-tag
 
-      - name: Force-move major-line alias tag
-        env:
-          VERSION: ${{ inputs.version }}
-          ALIAS: ${{ steps.check.outputs.alias }}
-        run: |
-          set -euo pipefail
-          git tag -f "$ALIAS" "${VERSION}^{commit}"
-          git push -f origin "refs/tags/$ALIAS"
-          echo "Moved $ALIAS -> $VERSION"
-
   # Publish to public npm with provenance after the tag + GitHub Release exist.
   # npm trusted publishing must be configured for this repository/workflow.
   publish:
     needs: release
+    environment: npm
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
     if: ${{ github.repository_owner == 'clockwork-kitten' }}
     runs-on: ubuntu-latest
     permissions:
@@ -155,21 +131,23 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build Node package
-        run: bun run build:package
-
-      - name: Verify package.json version matches the release tag
-        env:
-          VERSION: ${{ inputs.version }}
+      - name: Pack release candidate
+        id: pack
         run: |
           set -euo pipefail
-          pkg=$(node -p "require('./package.json').version")
-          if [ "v$pkg" != "$VERSION" ]; then
-            echo "::error::package.json version (v$pkg) does not match release tag ($VERSION). Bump package.json before releasing."
-            exit 1
-          fi
-          echo "package.json version matches $VERSION"
+          npm pack --json > "$RUNNER_TEMP/pack.json"
+          jq -er '.[0] | "integrity=\(.integrity)\nfilename=\(.filename)"' "$RUNNER_TEMP/pack.json" | tee -a "$GITHUB_OUTPUT"
 
       - name: Publish to public npm with provenance
-        run: npm publish --provenance --access public
+        env:
+          TARBALL: ${{ steps.pack.outputs.filename }}
+        run: npm publish "$TARBALL" --provenance --access public
+
+  verify-public:
+    needs: publish
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      published-integrity: ${{ needs.publish.outputs.integrity }}
 

@@ -5,6 +5,7 @@
  * and the `llms.txt` generator — all sharing the single pinned mdast/GFM parser
  * and the single resolved config object in-process.
  */
+import "./runtime.ts";
 export { STUDIO_MARKDOWNLINT_BASELINE } from "./config/baseline.ts";
 export {
   CANON_EXISTING_BEHAVIOR,

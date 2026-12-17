@@ -1,9 +1,39 @@
-#!/usr/bin/env bun
-import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
-import { ConfigError, resolveConfig } from "../config/resolve.ts";
+import type { EngineResult, PolicyLock } from "@clockwork-kitten/crux/types";
+import {
+  parse as parseJsonc,
+  type ParseError,
+} from "jsonc-parser";
+
+import {
+  ConfigError,
+  resolveConfig,
+  type ResolvedConfig,
+} from "../config/resolve.ts";
+import {
+  CANON_EXISTING_BEHAVIOR,
+  checkDocumentation,
+  getManifest,
+  getWorkspaceEngineIdentity,
+  hashEffectivePolicy,
+  selectDocumentationFiles,
+  type CanonEffectivePolicy,
+} from "../engine/contracts.ts";
 import { fixContents, formatIssues, lintFiles } from "../lint/markdown.ts";
 import { checkReferences, formatReferenceIssues } from "../lint/references.ts";
 import { drain } from "../log/drain.ts";
@@ -26,7 +56,12 @@ export const IGNORE_DIRS = new Set([".git", ".canon", "node_modules"]);
 export const DEFAULT_GLOBS = ["**/*.md"] as const;
 
 const USAGE =
-  "usage: canon check [globs...] [--config <path>] [--no-references] [--reference-ignore <substr>]";
+  "usage: canon check [globs...] [--config <path>] [--no-references] [--reference-ignore <substr>] [--lock <path> --policy <path>] [--profile <id>] [--json]";
+const CANON_PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const CANON_RUNTIME_ENTRY = fileURLToPath(import.meta.url);
+const CANON_PACKAGE_NAME = "@clockwork-kitten/canon";
+const CANON_REGISTRY_URL = "https://registry.npmjs.org/";
+const SHA512_SRI_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
 /** Parsed arguments for `canon check`. */
 export type CheckArgs = {
@@ -36,6 +71,10 @@ export type CheckArgs = {
   referenceIgnore: string[];
   /** Whether to run the internal cross-reference checker (default true). */
   references: boolean;
+  lockPath: string | undefined;
+  policyPath: string | undefined;
+  profile: string | undefined;
+  json: boolean;
 };
 
 /** Expand globs relative to `cwd`, dropping ignored directories. Sorted, unique. */
@@ -58,11 +97,17 @@ export function expandGlobs(globs: string[], cwd: string): string[] {
  * Parse the arguments to `canon check`. Positional args are globs (defaulting
  * to `**\/*.md`); `--config`/`-c` selects a config file; `--no-references`
  * disables the reference checker; `--reference-ignore` (repeatable) adds ignore
- * substrings. Throws on unknown flags or a missing option value.
+ * substrings. `--lock`, `--policy`, and `--profile` opt into canonical-result
+ * mode; `--json` writes that result to stdout. Throws on unknown flags or a
+ * missing option value.
  */
 export function parseCheckArgs(argv: string[]): CheckArgs {
   const globs: string[] = [];
   let configPath: string | undefined;
+  let lockPath: string | undefined;
+  let policyPath: string | undefined;
+  let profile: string | undefined;
+  let isJson = false;
   let isReferences = true;
   const referenceIgnore: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -74,6 +119,27 @@ export function parseCheckArgs(argv: string[]): CheckArgs {
       }
       configPath = next;
       index += 1;
+    } else if (arg === "--lock" || arg === "--policy" || arg === "--profile") {
+      const next = argv[index + 1];
+      if (next === undefined) {
+        throw new Error(`${arg} requires a value`);
+      }
+      if (arg === "--lock") {
+        lockPath = next;
+      } else if (arg === "--policy") {
+        policyPath = next;
+      } else {
+        profile = next;
+      }
+      index += 1;
+    } else if (arg.startsWith("--lock=")) {
+      lockPath = arg.slice("--lock=".length);
+    } else if (arg.startsWith("--policy=")) {
+      policyPath = arg.slice("--policy=".length);
+    } else if (arg.startsWith("--profile=")) {
+      profile = arg.slice("--profile=".length);
+    } else if (arg === "--json") {
+      isJson = true;
     } else if (arg.startsWith("--config=")) {
       configPath = arg.slice("--config=".length);
     } else if (arg === "--no-references") {
@@ -98,6 +164,10 @@ export function parseCheckArgs(argv: string[]): CheckArgs {
     globs: globs.length > 0 ? globs : [...DEFAULT_GLOBS],
     referenceIgnore,
     references: isReferences,
+    lockPath,
+    policyPath,
+    profile,
+    json: isJson,
   };
 }
 
@@ -112,9 +182,18 @@ export async function runCheck(argv: string[], cwd: string): Promise<number> {
     return 2;
   }
 
+  const canonicalMode =
+    args.json ||
+    args.lockPath !== undefined ||
+    args.policyPath !== undefined ||
+    args.profile !== undefined;
   let resolved;
   try {
-    resolved = await resolveConfig({ configPath: args.configPath, cwd });
+    resolved = await resolveConfig({
+      configPath: args.configPath,
+      cwd,
+      stable: canonicalMode,
+    });
   } catch (error) {
     if (error instanceof ConfigError) {
       console.error(error.message);
@@ -123,7 +202,16 @@ export async function runCheck(argv: string[], cwd: string): Promise<number> {
     throw error;
   }
 
-  const files = expandGlobs(args.globs, cwd);
+  const files = selectDocumentationFiles(expandGlobs(args.globs, cwd));
+  if (canonicalMode) {
+    try {
+      return await runCanonicalCheck(args, files, resolved, cwd);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      return 2;
+    }
+  }
+
   // markdownlint reads files relative to process.cwd(); pass absolute paths so
   // a caller-supplied cwd is honored, then relativize findings for display.
   const absolute = files.map((file) => join(cwd, file));
@@ -164,6 +252,385 @@ export async function runCheck(argv: string[], cwd: string): Promise<number> {
   }
 
   return exitCode;
+}
+
+async function runCanonicalCheck(
+  args: CheckArgs,
+  files: string[],
+  config: ResolvedConfig,
+  cwd: string,
+): Promise<number> {
+  if (args.lockPath && !args.policyPath) {
+    throw new Error("--lock requires --policy with the resolved effective policy");
+  }
+  const lock = args.lockPath
+    ? readPolicyLock(resolveCliPath(args.lockPath, cwd))
+    : undefined;
+
+  const effectivePolicy = args.policyPath
+    ? readEffectivePolicy(resolveCliPath(args.policyPath, cwd))
+    : createDefaultEffectivePolicy(args.profile);
+  if (
+    args.profile !== undefined &&
+    args.profile !== effectivePolicy.profile.profileId
+  ) {
+    throw new Error(
+      `--profile ${args.profile} does not match the effective policy profile ${effectivePolicy.profile.profileId}`,
+    );
+  }
+
+  const engine = lock
+    ? lockEngineIdentity(lock, cwd)
+    : getWorkspaceEngineIdentity(CANON_PACKAGE_ROOT);
+  const result = await checkDocumentation({
+    command: "check",
+    effectivePolicy,
+    engine,
+    environment: {
+      nodeMajor: Number.parseInt(process.versions.node.split(".", 1)[0] ?? "0"),
+      operatingSystem:
+        process.platform === "win32" ? "windows" : process.platform,
+      packageManagerLock: existsSync(join(cwd, "bun.lock"))
+        ? "bun.lock"
+        : existsSync(join(cwd, "package-lock.json"))
+          ? "package-lock.json"
+          : "none",
+      verdictRuntime: process.versions.bun ? "bun" : "node",
+    },
+    files,
+    lock,
+    markdownlint: config.markdownlint,
+    profile: effectivePolicy.profile.profileId,
+    ...(args.policyPath
+      ? { policySourcePath: relative(cwd, resolveCliPath(args.policyPath, cwd)) }
+      : {}),
+    referenceIgnore: [
+      ...config.references.ignore,
+      ...args.referenceIgnore,
+    ],
+    references: args.references,
+    ...(config.config && config.configPath
+      ? {
+          repositoryConfig: {
+            content: config.config,
+            inputId: relative(cwd, config.configPath).replaceAll("\\", "/"),
+          },
+        }
+      : {}),
+    repository: {
+      revision: repositoryRevision(cwd),
+    },
+    repositoryRoot: cwd,
+    runId: process.env.GITHUB_RUN_ID ?? "local",
+    scope: { kind: "paths", paths: files },
+  });
+
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } else {
+    renderCanonicalResult(result);
+  }
+  if (result.classification === "fail") {
+    return 1;
+  }
+  return result.classification === "pass-review-required" ? 3 : 0;
+}
+
+function repositoryRevision(cwd: string): string {
+  let revision = process.env.GITHUB_SHA;
+  if (!revision) {
+    try {
+      revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch (error) {
+      throw new Error("Cannot determine repository revision for canonical result", {
+        cause: error,
+      });
+    }
+  }
+  if (!/^[a-f0-9]{40,64}$/.test(revision)) {
+    throw new Error("Repository revision must be a lowercase Git object ID");
+  }
+  return revision;
+}
+
+function createDefaultEffectivePolicy(
+  profileId: string | undefined,
+): CanonEffectivePolicy {
+  const requestedProfile = profileId ?? "local";
+  const defaultProfile = CANON_EXISTING_BEHAVIOR.profiles.find(
+    (profile) => profile.profileId === "static",
+  );
+  if (!defaultProfile) {
+    throw new Error("The published Crux policy has no static profile");
+  }
+  const profile = requestedProfile === "local"
+    ? { ...defaultProfile, ci: false, profileId: "local" }
+    : CANON_EXISTING_BEHAVIOR.profiles.find(
+        (candidate) => candidate.profileId === requestedProfile,
+      );
+  if (!profile) {
+    throw new Error(`Unknown Crux profile: ${requestedProfile}`);
+  }
+  const partial = { policy: CANON_EXISTING_BEHAVIOR, profile };
+  return {
+    ...partial,
+    effectivePolicyHash: hashEffectivePolicy(partial),
+  };
+}
+
+function readEffectivePolicy(path: string): CanonEffectivePolicy {
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(readFileSync(path, "utf8"), errors, {
+    allowTrailingComma: true,
+  });
+  if (errors.length > 0 || !isEffectivePolicy(parsed)) {
+    throw new Error(`Invalid effective policy JSONC: ${path}`);
+  }
+  return parsed;
+}
+
+function readPolicyLock(path: string): PolicyLock {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!isPolicyLock(parsed)) {
+    throw new Error(`Invalid Crux policy lock JSON: ${path}`);
+  }
+  return parsed;
+}
+
+function lockEngineIdentity(
+  lock: PolicyLock,
+  cwd: string,
+): EngineResult["engine"] {
+  const manifest = getManifest();
+  return {
+    integrity: installedCanonIntegrity(cwd, lock, manifest.package.version),
+    manifestHash: manifest.manifestHash,
+    name: "canon",
+    package: CANON_PACKAGE_NAME,
+    version: manifest.package.version,
+  };
+}
+
+function installedCanonIntegrity(
+  cwd: string,
+  lock: PolicyLock,
+  version: string,
+): string {
+  if (lock.components.canon.package.registryUrl !== CANON_REGISTRY_URL) {
+    throw new Error(
+      `Canon lock registry must be ${CANON_REGISTRY_URL}`,
+    );
+  }
+  if (
+    resolve(CANON_RUNTIME_ENTRY) !==
+    resolve(CANON_PACKAGE_ROOT, "dist/cli/main.js")
+  ) {
+    throw new Error(
+      "Locked standalone checks require Canon's compiled package entry point",
+    );
+  }
+
+  const lockPath = join(cwd, lock.environment.packageManagerLock);
+  if (!existsSync(lockPath)) {
+    throw new Error(`Cannot find package-manager lockfile: ${lockPath}`);
+  }
+  const parseErrors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(
+    readFileSync(lockPath, "utf8"),
+    parseErrors,
+    { allowTrailingComma: true },
+  );
+  if (parseErrors.length > 0 || !isRecord(parsed) || !isRecord(parsed.packages)) {
+    throw new Error(`Invalid package-manager lockfile: ${lockPath}`);
+  }
+
+  let declaredIntegrity: string | undefined;
+  if (lock.environment.packageManagerLock === "bun.lock") {
+    const packageEntry = parsed.packages[CANON_PACKAGE_NAME];
+    const packageId = `${CANON_PACKAGE_NAME}@${version}`;
+    if (
+      !Array.isArray(packageEntry) ||
+      typeof packageEntry[0] !== "string" ||
+      (packageEntry[0] !== packageId &&
+        !packageEntry[0].startsWith(`${packageId}(`)) ||
+      typeof packageEntry[3] !== "string" ||
+      !SHA512_SRI_PATTERN.test(packageEntry[3])
+    ) {
+      throw new Error(
+        `Canon ${version} package integrity is missing from bun.lock`,
+      );
+    }
+    declaredIntegrity = packageEntry[3];
+  } else {
+    const packageEntries = Object.entries(parsed.packages).filter(
+      ([path]) =>
+        path === `node_modules/${CANON_PACKAGE_NAME}` ||
+        path.endsWith(`/node_modules/${CANON_PACKAGE_NAME}`),
+    );
+    if (packageEntries.length !== 1) {
+      throw new Error("Canon must resolve to one package-lock entry");
+    }
+    const entry = packageEntries[0]?.[1];
+    if (
+      !isRecord(entry) ||
+      entry.version !== version ||
+      typeof entry.integrity !== "string" ||
+      !SHA512_SRI_PATTERN.test(entry.integrity) ||
+      typeof entry.resolved !== "string" ||
+      new URL(entry.resolved).origin !==
+        new URL(CANON_REGISTRY_URL).origin
+    ) {
+      throw new Error("Canon package-lock entry does not match the public npm package");
+    }
+    declaredIntegrity = entry.integrity;
+  }
+
+  const runtimeIntegrity = packedRuntimeIntegrity(version);
+  if (runtimeIntegrity !== declaredIntegrity) {
+    throw new Error(
+      "Executing Canon package contents do not match package-manager lock integrity",
+    );
+  }
+  if (runtimeIntegrity !== lock.components.canon.package.integrity) {
+    throw new Error("Executing Canon package integrity does not match the Crux lock");
+  }
+  return runtimeIntegrity;
+}
+
+function packedRuntimeIntegrity(version: string): string {
+  const packageJsonPath = join(CANON_PACKAGE_ROOT, "package.json");
+  const packageJson: unknown = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+  if (
+    !isRecord(packageJson) ||
+    packageJson.name !== CANON_PACKAGE_NAME ||
+    packageJson.version !== version ||
+    !isRecord(packageJson.publishConfig) ||
+    packageJson.publishConfig.registry !== CANON_REGISTRY_URL
+  ) {
+    throw new Error("Executing Canon package metadata does not match its public identity");
+  }
+
+  const destination = mkdtempSync(join(tmpdir(), "canon-runtime-integrity-"));
+  try {
+    let output: string;
+    try {
+      output = execFileSync(
+        "npm",
+        [
+          "pack",
+          "--ignore-scripts",
+          "--json",
+          "--pack-destination",
+          destination,
+        ],
+        {
+          cwd: CANON_PACKAGE_ROOT,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (error) {
+      throw new Error("Cannot verify Canon package contents with npm pack", {
+        cause: error,
+      });
+    }
+    const packed: unknown = JSON.parse(output);
+    if (
+      !Array.isArray(packed) ||
+      packed.length !== 1 ||
+      !isRecord(packed[0]) ||
+      typeof packed[0].integrity !== "string" ||
+      !SHA512_SRI_PATTERN.test(packed[0].integrity)
+    ) {
+      throw new Error("npm pack did not return one valid Canon package SRI");
+    }
+    return packed[0].integrity;
+  } finally {
+    rmSync(destination, { force: true, recursive: true });
+  }
+}
+
+function isEffectivePolicy(value: unknown): value is CanonEffectivePolicy {
+  if (!isRecord(value) || !isRecord(value.policy) || !isRecord(value.profile)) {
+    return false;
+  }
+  const perFindingBytes = isRecord(value.profile.evidenceLimits)
+    ? value.profile.evidenceLimits.perFindingBytes
+    : undefined;
+  return (
+    typeof value.effectivePolicyHash === "string" &&
+    /^[a-f0-9]{64}$/.test(value.effectivePolicyHash) &&
+    Array.isArray(value.policy.rules) &&
+    Array.isArray(value.policy.profiles) &&
+    typeof value.profile.profileId === "string" &&
+    typeof value.profile.ci === "boolean" &&
+    typeof perFindingBytes === "number" &&
+    Number.isSafeInteger(perFindingBytes) &&
+    perFindingBytes > 0
+  );
+}
+
+function isPolicyLock(value: unknown): value is PolicyLock {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.components) ||
+    !isRecord(value.environment) ||
+    !isRecord(value.schemaMajors) ||
+    !isRecord(value.repository) ||
+    !isRecord(value.policyPackage) ||
+    !Array.isArray(value.components.tools)
+  ) {
+    return false;
+  }
+  const componentRecords = [
+    value.components.crux,
+    value.components.canon,
+    value.components.crucible,
+    value.components.conform,
+    ...value.components.tools,
+  ];
+  return (
+    typeof value.bundleId === "string" &&
+    typeof value.effectivePolicyHash === "string" &&
+    componentRecords.every(
+      (component) =>
+        isRecord(component) &&
+        isRecord(component.package) &&
+        typeof component.package.name === "string" &&
+        typeof component.package.version === "string" &&
+        typeof component.package.registryUrl === "string" &&
+        typeof component.package.integrity === "string",
+    ) &&
+    typeof value.policyPackage.name === "string" &&
+    typeof value.policyPackage.version === "string" &&
+    typeof value.policyPackage.registryUrl === "string" &&
+    typeof value.policyPackage.integrity === "string"
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resolveCliPath(path: string, cwd: string): string {
+  return isAbsolute(path) ? path : join(cwd, path);
+}
+
+function renderCanonicalResult(result: EngineResult): void {
+  console.error(
+    `canon check · ${result.classification} · ${result.completionState} · ${result.profile}`,
+  );
+  for (const finding of result.findings) {
+    const line =
+      finding.location.line === undefined ? "" : `:${finding.location.line}`;
+    console.error(
+      `${finding.location.path}${line} ${finding.ruleId} ${finding.state} ${finding.evidence.summary}`,
+    );
+  }
 }
 
 const FIX_USAGE = "usage: canon fix [globs...] [--config <path>] [--no-llms]";

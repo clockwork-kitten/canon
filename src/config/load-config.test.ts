@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,12 +44,15 @@ describe("loadConfigFile", () => {
     });
   });
 
-  it("imports a TypeScript config's default export", async () => {
+  it("rejects TypeScript configs without evaluating them", async () => {
     const path = join(dir, "canon.config.ts");
-    writeFileSync(path, "export default { markdownlint: { MD041: false } };");
-    expect(await loadConfigFile(path)).toEqual({
-      markdownlint: { MD041: false },
-    });
+    const sentinel = join(dir, "executed");
+    writeFileSync(
+      path,
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(sentinel)}, "yes"); export default {};`,
+    );
+    await expect(loadConfigFile(path)).rejects.toThrow(/unsupported.*JSONC/);
+    expect(existsSync(sentinel)).toBe(false);
   });
 
   it("throws ConfigError on malformed JSONC", async () => {
@@ -62,6 +65,18 @@ describe("loadConfigFile", () => {
     const path = join(dir, "canon.config.json");
     writeFileSync(path, "[1, 2, 3]");
     await expect(loadConfigFile(path)).rejects.toBeInstanceOf(ConfigError);
+  });
+
+  it.each([
+    '{"references":{"ignore":"missing/"} }',
+    '{"references":{"unknown":true}}',
+    '{"unknown":true}',
+    '{"markdownlint":{"extends":"external-config.json"}}',
+    '{"llms":{"project":"Docs","summary":"Summary","sections":[],"extra":true}}',
+  ])("rejects configs outside the published field shapes: %s", async (jsonc) => {
+    const path = join(dir, "canon.config.jsonc");
+    writeFileSync(path, jsonc);
+    await expect(loadConfigFile(path)).rejects.toThrow(/Canon schema/);
   });
 });
 

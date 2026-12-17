@@ -2,7 +2,7 @@
 
 Standalone **documentation-repo conformance** tool for the clockwork-kitten studio: markdown lint,
 reference integrity, and `llms.txt` generation over one pinned mdast/GFM parser and one config —
-with schema-aware entry operations and cross-repo intake to come.
+with explicit Crux engine contracts and Canon-owned documentation dispositions.
 
 `canon` runs on any documentation repo by itself, and is invoked by
 [`conform`](https://github.com/clockwork-kitten/standards) as one tool in the studio's global check
@@ -21,43 +21,24 @@ guarantee intact is the whole point of the tool.
 
 ## Install
 
-canon is published privately to **GitHub Packages** as `@clockwork-kitten/canon`, scoped to the
-clockwork-kitten org. It runs its TypeScript directly under Bun, so there is no build step — the
-`canon` binary works straight from the installed source.
+The approved publication target is public npm as `@clockwork-kitten/canon`. The package ships
+compiled Node ESM, declarations, and a Node CLI; verdict runs support Node.js 24 and 26. Bun is
+used for Canon development and packaging, not as the runtime for locked verdicts.
 
-Consumers add a committed `.npmrc` that maps the scope to the GitHub Packages registry:
-
-```ini
-# .npmrc
-@clockwork-kitten:registry=https://npm.pkg.github.com
-```
-
-Then install (pin to a version):
+After the public package is released, install and pin a version:
 
 ```sh
-bun add -D @clockwork-kitten/canon        # latest
-bun add -D @clockwork-kitten/canon@0.1.0  # pinned
+npm install --save-dev @clockwork-kitten/canon@0.1.0
 ```
 
-**Auth.** GitHub Packages requires a token even for reads:
+The release workflow targets npm's trusted publishing with provenance. Before the first public
+release, an npm administrator must configure the package's trusted publisher for this repository
+and workflow, and the scoped package must be available on npm. This external release gate cannot be
+verified from a local package build; until it is configured, publication is not ready.
 
-- **CI:** the consuming workflow reads with the auto-scoped `GITHUB_TOKEN` — add
-  `permissions: { packages: read }` to the job, and grant the canon package access to the
-  consuming repo (or make the package org-internal so all org repos can read it).
-- **Local dev:** add a personal token with the `read:packages` scope to your `~/.npmrc` once:
-
-  ```ini
-  # ~/.npmrc
-  //npm.pkg.github.com/:_authToken=<YOUR_READ_PACKAGES_TOKEN>
-  ```
-
-`conform` consumes canon this way (one tool among the studio's global check); any pure-documentation
-repo can depend on it directly. Releases are cut deliberately by the `release` workflow, which tags,
-publishes a GitHub Release, and publishes the package to GitHub Packages (see [ROADMAP.md](ROADMAP.md)).
-
-> Moving to public npm later is a ~2-line change: drop `publishConfig.registry` from
-> `package.json`, swap the publish token in `release.yml`, and delete the registry line from
-> consumers' `.npmrc`. No package rename — the `@clockwork-kitten/canon` name is unchanged.
+`conform` consumes Canon as a pinned package dependency; any pure-documentation repo can use the
+same public package. Releases are cut deliberately by the `release` workflow (see
+[ROADMAP.md](ROADMAP.md)).
 
 ## Usage
 
@@ -97,23 +78,85 @@ one writer, IDs are stable and re-running either step is idempotent.
 ## Configuration
 
 canon ships the studio markdownlint baseline as its default. A repo overrides it with a
-`canon.config.ts` (or `.jsonc`) at its root, deep-merged over the baseline:
+`canon.config.jsonc` at its root, deep-merged over the baseline:
 
-```ts
-import { defineConfig } from "@clockwork-kitten/canon";
-
-export default defineConfig({
-  markdownlint: { MD013: { line_length: 120 } }, // deep-merged over the baseline
-  references: { ignore: ["ops/docs/"] }, // backtick paths that live in another repo
-  llms: {
-    project: "My Docs",
-    summary: "One-line description rendered as the llms.txt blockquote.",
-    sections: [{ prefix: "", title: "Documentation" }],
-  },
-});
+```jsonc
+{
+  "markdownlint": { "MD013": { "line_length": 120 } },
+  "references": { "ignore": ["ops/docs/"] },
+  "llms": {
+    "project": "My Docs",
+    "summary": "One-line description rendered as the llms.txt blockquote.",
+    "sections": [{ "prefix": "", "title": "Documentation" }]
+  }
+}
 ```
 
 Set `extends: false` to opt out of the baseline and use only the rules you declare.
+Executable TypeScript configuration is unsupported; static checks never load repository code.
+
+## Crux engine contract
+
+Canon consumes the published `@clockwork-kitten/crux@0.1.0-alpha.2` package at the exact version
+recorded in `package.json` and `bun.lock`. The package supplies the policy records, Canon vector
+catalog, migration dispositions, JSON Schemas, and generated types; Canon does not copy or redefine
+those records.
+
+The public `getManifest()` exposes Canon's engine manifest, and `checkDocumentation()` accepts an
+explicit parsed `lock` and resolved `effectivePolicy`. It does not discover Conform or silently
+resolve repository policy. Standalone and integrated callers use the same check API and therefore
+produce the same Canon findings, dispositions, and classification for the same lock, policy,
+environment, scope, and run metadata. Lock validation rejects a different Crux version or integrity,
+a second Crux package, a Canon manifest mismatch, and an effective-policy hash mismatch.
+
+The installed Node CLI and public imports target the compiled package:
+
+```sh
+canon check \
+  --lock .conform/lock.json --policy .conform/effective-policy.jsonc \
+  --profile static --json
+```
+
+`--json` emits the canonical `EngineResult`. For an unlocked local run, use
+`canon check --profile local --json`; the result is explicitly `unlocked`. A CI profile such as
+`static` or `full` without a lock returns a failing classification and exit code. The policy file
+contains the explicit `effectivePolicyHash`, Crux `policy`, selected `profile`, and any repository
+policy, exception ledger, or baseline objects used by that resolution.
+Canonical CLI output requires a Git `HEAD` or a valid `GITHUB_SHA` for its
+repository revision.
+
+The effective-policy hash excludes the derived baseline, which records that hash itself.
+For locked runs, the supplied effective-policy hash must match the lock; the lock
+authority is responsible for resolving the input objects, and Canon independently
+recomputes the hash from the resolved policy, profile, exception ledger, and
+repository policy before comparing it with both the supplied hash and lock.
+This rejects changed policy contents even when the caller leaves the original
+hash strings unchanged.
+API callers supplying exception records should set `policySourcePath` to their
+repository-relative source so invalid or removed rule references can be reported
+as integrity findings; the CLI uses the `--policy` file as that source.
+
+Locked Canon checks bind the resolved markdownlint and reference settings to the
+`repository-config` input record. Pass the same `repositoryConfig: { inputId, content }` through
+the public API; `--no-references`, extra `--reference-ignore` values, unrecorded configs, or
+config-derived options that differ from that record produce an integrity failure. Conform remains
+the authority that verifies lock input provenance, package registry/SRI, and the installed
+dependency graph. The standalone CLI requires the compiled package entry, re-packs its executing
+package contents with `npm pack --ignore-scripts`, and compares that SRI with both lock records;
+it fails closed if npm or matching package-manager evidence is unavailable. Canon also checks its
+runtime package name/version/manifest and recomputes the supplied effective-policy hash.
+
+Crux 0.1.0-alpha.2 locks support verdicts from Node.js 24 or 26 only. Bun verdicts are reported as
+`unsupported` and fail rather than claiming a supported environment.
+
+Canon only selects Markdown documentation files for the engine API. It does not scan TypeScript or
+other source files, so source-language comments cannot become Canon findings. Code fences remain
+part of their containing Markdown document and are not handed to a source-code engine. In canonical
+mode, legacy markdownlint suppression directives are integrity failures, not aliases; fenced examples
+are not directives. The published
+Crux Canon records are still `proposed`; the manifest therefore claims no implemented rule IDs.
+Proposed findings are `not-enforced`, while an applicable rule absent from the Canon manifest is
+reported as `unimplemented` and fails the canonical CI result.
 
 ## Development
 
@@ -121,6 +164,7 @@ Set `extends: false` to opt out of the baseline and use only the rules you decla
 bun install
 bun run test        # vitest with an 80% coverage gate
 bun run typecheck   # tsc --noEmit
+bun run test:package # packed Node import and CLI consumer test
 bun run check       # canon check, dogfooded on this repo
 bun run check:llms  # verify llms.txt is up to date
 ```

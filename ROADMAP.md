@@ -81,28 +81,20 @@ the invariants. Carried over from the standards roadmap's v0.7.
 
 ## Release & versioning
 
-- canon is published privately to **GitHub Packages** as `@clockwork-kitten/canon`
-  (scoped to the clockwork-kitten org, staying private until a later move to
-  public npm). It runs its TypeScript directly under Bun, so the published package
-  ships source — no build/`dist` step — and the `canon` bin resolves without
-  compilation.
-- Consume it as a normal dependency. Add a committed `.npmrc` mapping the scope
-  (`@clockwork-kitten:registry=https://npm.pkg.github.com`), then
-  `bun add @clockwork-kitten/canon` (or pinned, e.g. `@0.1.0`). CI reads with the
-  auto-scoped `GITHUB_TOKEN` (`permissions: packages: read` + package access to
-  the repo, or org-internal visibility); local dev needs a personal `~/.npmrc`
-  with a `read:packages` token. `conform` depends on it this way.
+- Canon's approved publication target is public npm as `@clockwork-kitten/canon`.
+  Development uses Bun, while the published package contains compiled Node ESM,
+  declarations, and the Node `canon` CLI; locked verdicts support Node.js 24 and
+  26. Consumers install a pinned version from npm without a registry override.
 - Semantic-ish tags; breaking changes to a config's rules or the CLI bump the
   major. Consuming repos pin to a version and upgrade deliberately.
+- The `release` workflow targets npm trusted publishing with provenance. Before
+  the first release, configure npm's trusted publisher for this repository and
+  workflow and ensure the scoped package is available. This is an external
+  release gate; the repo cannot verify the npm account configuration locally.
 - The `release` workflow (human-triggered `workflow_dispatch`) validates the
   version, verifies CI is green, tags, publishes a GitHub Release, moves the
-  major-line alias, and publishes to GitHub Packages using the workflow's
-  built-in `GITHUB_TOKEN` (`packages: write`) — no external secret required. The
-  publish is gated on the release job (so tag/Release happen first) and on the
-  clockwork-kitten owner.
-- Moving to public npm later is a ~2-line change: drop `publishConfig.registry`,
-  swap the publish token in `release.yml`, and delete consumers' `.npmrc`
-  registry line — no rename.
+  major-line alias, and publishes to public npm. Publication is gated on the
+  release job and the clockwork-kitten owner.
 - **No release is cut yet.** canon is scaffolded to `v0.1.0`-ready and push-button;
   cutting the tag is a deliberate, human-approved step.
 

@@ -6,6 +6,27 @@
  * and the single resolved config object in-process.
  */
 export { STUDIO_MARKDOWNLINT_BASELINE } from "./config/baseline.ts";
+export {
+  CANON_EXISTING_BEHAVIOR,
+  CANON_LEGACY_DISPOSITIONS,
+  CANON_VECTORS,
+  CRUX_PACKAGE_INTEGRITY,
+  CRUX_PACKAGE_RECORD,
+  CRUX_PACKAGE_VERSION,
+  checkDocumentation,
+  createCanonicalResult,
+  getManifest,
+  getWorkspaceEngineIdentity,
+  hashEffectivePolicy,
+  selectDocumentationFiles,
+  type CanonManifest,
+  type CanonDiagnostic,
+  type CanonEffectivePolicy,
+  type CanonResultOptions,
+  type CanonRunContext,
+  type CanonVectorCatalog,
+  type EngineCheckOptions,
+} from "./engine/contracts.ts";
 export { deepMerge, isPlainObject, type PlainObject } from "./config/merge.ts";
 export {
   CONFIG_FILENAMES,

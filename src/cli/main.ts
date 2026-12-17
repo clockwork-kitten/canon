@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "../runtime.ts";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,

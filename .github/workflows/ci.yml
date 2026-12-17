@@ -14,16 +14,22 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      published-integrity:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   packed-node:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         node-version: [24, 26]
     steps:
       - name: Checkout
@@ -39,9 +45,16 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Verify packed Node package
+        if: github.event_name != 'workflow_dispatch'
         run: bun run test:package
+      - name: Verify public package and provenance
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANON_EXPECTED_INTEGRITY: ${{ inputs.published-integrity }}
+        run: bun run test:package --public
 
   conform:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -1,185 +1,191 @@
-import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
-  existsSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
-type PackageJson = {
-  dependencies: Record<string, string>;
-};
+import pkg from "../package.json" with { type: "json" };
 
-const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const packageJson = JSON.parse(
-  readFileSync(join(packageRoot, "package.json"), "utf8"),
-) as PackageJson;
-const tempRoot = mkdtempSync(join(tmpdir(), "canon-packed-consumer-"));
-let tarball: string;
-const consumerRoot = join(tempRoot, "consumer");
-const installedPackage = join(
-  consumerRoot,
-  "node_modules",
-  "@clockwork-kitten",
-  "canon",
-);
+const candidate = `${pkg.name}@${pkg.version}`;
+const published = process.argv.includes("--public");
+const expectedIntegrity = process.env.CANON_EXPECTED_INTEGRITY;
+if (published) {
+  assert.ok(
+    expectedIntegrity,
+    "Set CANON_EXPECTED_INTEGRITY to the candidate SRI",
+  );
+}
+const root = mkdtempSync(join(tmpdir(), "canon-packed-consumer-"));
+const registry = `--registry=${pkg.publishConfig.registry}`;
 
-try {
-  execFileSync("bun", ["run", "build:package"], { cwd: packageRoot });
-  const packedOutput = execFileSync(
+function run(cwd: string, command: string, ...args: string[]): string {
+  return execFileSync(command, args, { cwd, encoding: "utf8" }).trim();
+}
+
+function pack() {
+  if (!published) run(process.cwd(), "bun", "run", "build:package");
+  const output = run(
+    process.cwd(),
     "npm",
-    ["pack", "--ignore-scripts", "--json", "--pack-destination", tempRoot],
-    { cwd: packageRoot, encoding: "utf8" },
+    "pack",
+    ...(published ? [candidate, registry] : []),
+    "--ignore-scripts",
+    "--json",
+    "--pack-destination",
+    root,
   );
-  const packedPackages: unknown = JSON.parse(packedOutput);
-  const packageMetadata = Array.isArray(packedPackages)
-    ? packedPackages[0] as unknown
-    : undefined;
-  if (
-    !Array.isArray(packedPackages) ||
-    packedPackages.length !== 1 ||
-    !isRecord(packageMetadata) ||
-    typeof packageMetadata.filename !== "string" ||
-    typeof packageMetadata.integrity !== "string"
-  ) {
-    throw new Error("npm did not return one packed Canon tarball and SRI");
+  const [packed] = JSON.parse(output) as {
+    id: string;
+    filename: string;
+    integrity: string;
+    files: { path: string }[];
+  }[];
+  assert.equal(packed?.id, candidate);
+  assert.match(packed.integrity, /^sha512-/);
+  for (const { path } of packed.files) {
+    assert.match(
+      path,
+      /^(?:LICENSE|README\.md|package\.json|dist\/.+(?:\.js|\.d\.ts))$/,
+    );
   }
-  tarball = join(tempRoot, packageMetadata.filename);
-  const canonIntegrity = packageMetadata.integrity;
-  mkdirSync(installedPackage, { recursive: true });
-  execFileSync("tar", [
-    "-xzf",
-    tarball,
-    "-C",
-    installedPackage,
-    "--strip-components=1",
-  ]);
-  const packageEntry = JSON.parse(
-    readFileSync(join(installedPackage, "package.json"), "utf8"),
-  ) as {
-    bin: { canon: string };
-    exports: { ".": { import: string; types: string } };
-  };
-  if (
-    !existsSync(join(installedPackage, packageEntry.bin.canon)) ||
-    !existsSync(join(installedPackage, packageEntry.exports["."].import)) ||
-    !existsSync(join(installedPackage, packageEntry.exports["."].types))
-  ) {
-    throw new Error("Packed Canon entry points are missing");
+  if (published) {
+    assert.equal(
+      packed.integrity,
+      expectedIntegrity,
+      "Public tarball must match the release candidate SRI",
+    );
+    const provenance = run(
+      root,
+      "npm",
+      "view",
+      candidate,
+      "dist.attestations.provenance.predicateType",
+      registry,
+    );
+    assert.match(provenance, /^https:\/\/slsa\.dev\/provenance\//);
   }
-  writeFileSync(
-    join(consumerRoot, "consumer.mts"),
-    'import { getManifest } from "@clockwork-kitten/canon";\ngetManifest();\n',
-  );
+  process.stdout.write(`${packed.id} ${packed.integrity}\n`);
+  return packed;
+}
 
-  for (const dependency of Object.keys(packageJson.dependencies)) {
-    const source = join(packageRoot, "node_modules", dependency);
-    if (!existsSync(source)) {
-      throw new Error(`Packed test dependency is not installed: ${dependency}`);
-    }
-    const target = join(consumerRoot, "node_modules", dependency);
-    mkdirSync(dirname(target), { recursive: true });
-    symlinkSync(source, target, "dir");
-  }
-
-  writeFileSync(join(consumerRoot, "README.md"), "# Packed consumer\n");
+function testConsumer(manager: "npm" | "bun", packed: ReturnType<typeof pack>) {
+  const cwd = join(root, manager);
+  mkdirSync(cwd);
   writeFileSync(
-    join(consumerRoot, "package.json"),
+    join(cwd, "package.json"),
     JSON.stringify({
       private: true,
       type: "module",
-      dependencies: { "@clockwork-kitten/crux": "0.1.0-alpha.2" },
+      dependencies: {
+        [pkg.name]: published ? pkg.version : `file:../${packed.filename}`,
+      },
     }),
   );
-  const binDirectory = join(consumerRoot, "node_modules", ".bin");
-  mkdirSync(binDirectory, { recursive: true });
-  const binLink = join(binDirectory, "canon");
-  symlinkSync(relative(binDirectory, join(installedPackage, packageEntry.bin.canon)), binLink);
-  execFileSync(
-    join(packageRoot, "node_modules", ".bin", "tsc"),
-    [
-      "--noEmit",
-      "--strict",
-      "--skipLibCheck",
-      "--module",
-      "NodeNext",
-      "--moduleResolution",
-      "NodeNext",
-      "--target",
-      "ES2022",
-      "consumer.mts",
-    ],
-    { cwd: consumerRoot },
+  const lock = manager === "npm" ? "package-lock.json" : "bun.lock";
+  run(
+    cwd,
+    manager,
+    "install",
+    manager === "npm" ? "--package-lock-only" : "--lockfile-only",
+    "--ignore-scripts",
+    registry,
   );
-
-  const nodeBinaries =
-    process.env.CANON_NODE_MATRIX?.split(
-      process.platform === "win32" ? ";" : ":",
-    ).filter((binary) => binary.length > 0) ??
-    [execFileSync("which", ["node"], { encoding: "utf8" }).trim()];
-  for (const nodeBinary of nodeBinaries) {
-    const importOutput = execFileSync(
-      nodeBinary,
-      [
-        "--input-type=module",
-        "-e",
-        'import { getManifest } from "@clockwork-kitten/canon"; process.stdout.write(getManifest().engine)',
-      ],
-      { cwd: consumerRoot, encoding: "utf8" },
-    );
-    if (importOutput !== "canon") {
-      throw new Error(`Packed Canon import failed under ${nodeBinary}`);
-    }
-
-    const output = execFileSync(
-      nodeBinary,
-      [binLink, "check", "--profile", "local", "--json"],
-      {
-        cwd: consumerRoot,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          CANON_PACKED_INTEGRITY: canonIntegrity,
-          GITHUB_SHA: "a".repeat(40),
-        },
-      },
-    );
-    const result = JSON.parse(output) as { classification: string };
-    if (result.classification !== "pass") {
-      throw new Error(
-        `Packed Canon CLI failed under ${nodeBinary}: ${result.classification}`,
+  const before = readFileSync(join(cwd, lock));
+  if (manager === "npm") {
+    run(cwd, "npm", "ci", "--ignore-scripts", "--no-audit", registry);
+    if (published) {
+      process.stdout.write(
+        `${run(cwd, "npm", "audit", "signatures", registry)}\n`,
       );
     }
-    process.stdout.write(`packed Canon import and CLI passed under ${nodeBinary}\n`);
-    const parity = execFileSync(
-      nodeBinary,
-      [
-        join(packageRoot, "test", "packaging", "locked-consumer.mjs"),
-        binLink,
-      ],
-      {
-        cwd: consumerRoot,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          CANON_PACKED_INTEGRITY: canonIntegrity,
-          GITHUB_SHA: "a".repeat(40),
-        },
-      },
+  } else {
+    run(
+      cwd,
+      "bun",
+      "install",
+      "--frozen-lockfile",
+      "--ignore-scripts",
+      "--backend=copyfile",
+      registry,
     );
-    process.stdout.write(parity);
   }
-} finally {
-  rmSync(tempRoot, { force: true, recursive: true });
+  assert.deepEqual(readFileSync(join(cwd, lock)), before);
+  writeFileSync(
+    join(cwd, "consumer.mts"),
+    `import { getManifest, type CanonManifest } from "${pkg.name}";
+const manifest: CanonManifest = getManifest();
+// @ts-expect-error the declaration must not degrade to any
+manifest.missingProperty;
+`,
+  );
+  run(
+    cwd,
+    join(process.cwd(), "node_modules/.bin/tsc"),
+    "--noEmit",
+    "--strict",
+    "--module",
+    "NodeNext",
+    "--target",
+    "ES2022",
+    "consumer.mts",
+  );
+  const bin = join(cwd, "node_modules/.bin/canon");
+  writeFileSync(join(cwd, "README.md"), "# Packed consumer\n");
+  const result = JSON.parse(
+    execFileSync(bin, ["check", "--profile", "local", "--json"], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_SHA: "a".repeat(40) },
+    }),
+  );
+  assert.equal(result.classification, "pass");
+  assert.equal(result.environment.verdictRuntime, "node");
+  assert.equal(result.environment.packageManagerLock, lock);
+  function expectUnsupported(command: string, ...args: string[]) {
+    const rejected = spawnSync(command, args, { cwd, encoding: "utf8" });
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /Unsupported Canon runtime/);
+  }
+  expectUnsupported("bun", bin, "check");
+  for (const override of [
+    'Object.defineProperty(process, "platform", {value:"win32"})',
+    'Object.defineProperty(process.versions, "node", {value:"22.0.0"})',
+  ]) {
+    expectUnsupported(
+      "node",
+      "--input-type=module",
+      "-e",
+      `${override}; await import("${pkg.name}")`,
+    );
+  }
+  copyFileSync(
+    "test/packaging/locked-consumer.mjs",
+    join(cwd, "locked-consumer.mjs"),
+  );
+  const parity = run(
+    cwd,
+    "node",
+    "locked-consumer.mjs",
+    bin,
+    lock,
+    packed.integrity,
+    published ? "public" : "packed",
+  );
+  process.stdout.write(`${parity}\n`);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+try {
+  const packed = pack();
+  testConsumer("npm", packed);
+  testConsumer("bun", packed);
+} finally {
+  rmSync(root, { force: true, recursive: true });
 }

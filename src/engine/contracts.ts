@@ -28,6 +28,10 @@ import canonPackage from "../../package.json" with { type: "json" };
 import type { CanonConfig, MarkdownlintConfig } from "../config/types.ts";
 import type { CheckReferencesOptions } from "../lint/references.ts";
 
+import {
+  SUPPORTED_NODE_MAJORS,
+  SUPPORTED_OPERATING_SYSTEMS,
+} from "../runtime.ts";
 import { STUDIO_MARKDOWNLINT_BASELINE } from "../config/baseline.ts";
 import {
   resolveMarkdownlintConfig,
@@ -95,8 +99,6 @@ const CRUX_ENGINE_PACKAGE = "@clockwork-kitten/crux";
 const CRUX_REGISTRY_URL = "https://registry.npmjs.org/";
 const CANON_REGISTRY_URL = "https://registry.npmjs.org/";
 const SRI_SHA512_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
-const SUPPORTED_NODE_MAJORS = [24, 26] as const;
-const SUPPORTED_OPERATING_SYSTEMS = ["linux", "darwin"] as const;
 const SUPPORTED_PACKAGE_MANAGER_LOCKS = [
   "package-lock.json",
   "bun.lock",

@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { applyEdits, modify, parse as parseJsonc } from "jsonc-parser";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
@@ -13,7 +12,8 @@ import {
   resolveConfig,
 } from "@clockwork-kitten/canon";
 
-const cliPath = process.argv[2];
+const [cliPath, packageManagerLock, canonIntegrity, source] =
+  process.argv.slice(2);
 const manifest = getManifest();
 const profile = CANON_EXISTING_BEHAVIOR.profiles.find(
   (candidate) => candidate.profileId === "static",
@@ -28,7 +28,6 @@ const effectivePolicy = {
   effectivePolicyHash: hashEffectivePolicy(policyInputs),
 };
 const testIntegrity = `sha512-${Buffer.alloc(64).toString("base64")}`;
-const canonIntegrity = process.env.CANON_PACKED_INTEGRITY;
 assert.ok(canonIntegrity, "Packed Canon SRI is provided");
 const packageRecord = (name, version, integrity = testIntegrity) => ({
   integrity,
@@ -39,7 +38,7 @@ const packageRecord = (name, version, integrity = testIntegrity) => ({
 const environment = {
   nodeMajor: Number.parseInt(process.versions.node.split(".", 1)[0], 10),
   operatingSystem: process.platform,
-  packageManagerLock: "bun.lock",
+  packageManagerLock,
   verdictRuntime: "node",
 };
 const lock = {
@@ -101,44 +100,27 @@ const lock = {
   schemaVersion: "1.0.0",
 };
 
-writeFileSync("README.md", "# Packed consumer\n");
 writeFileSync("policy.json", JSON.stringify(effectivePolicy));
-writeFileSync(
-  "package.json",
-  JSON.stringify({
-    private: true,
-    type: "module",
-    dependencies: { "@clockwork-kitten/crux": "0.1.0-alpha.2" },
-  }),
-);
 const config = await resolveConfig({ cwd: process.cwd(), stable: true });
 
-async function runParity(packageManagerLock) {
-  lock.environment.packageManagerLock = packageManagerLock;
+// Local tarballs have no registry record. Only simulate that record for the
+// pre-publication parity fixture; public checks must use untouched real locks.
+function writeRegistryFixture() {
   if (packageManagerLock === "bun.lock") {
-    rmSync("package-lock.json", { force: true });
-    execFileSync("bun", ["install", "--lockfile-only", "--no-progress"], {
-      cwd: process.cwd(),
-      stdio: "ignore",
-    });
-    const bunLock = readFileSync("bun.lock", "utf8");
-    const parseErrors = [];
-    parseJsonc(bunLock, parseErrors, { allowTrailingComma: true });
-    assert.equal(parseErrors.length, 0, "Bun generated valid JSONC");
-    const edits = modify(
-      bunLock,
-      ["packages", "@clockwork-kitten/canon"],
-      [
-        `@clockwork-kitten/canon@${manifest.package.version}`,
-        "",
-        {},
-        canonIntegrity,
-      ],
-      { formattingOptions: { insertSpaces: true, tabSize: 2 } },
+    writeFileSync(
+      "bun.lock",
+      JSON.stringify({
+        packages: {
+          "@clockwork-kitten/canon": [
+            `@clockwork-kitten/canon@${manifest.package.version}`,
+            "",
+            {},
+            canonIntegrity,
+          ],
+        },
+      }),
     );
-    writeFileSync("bun.lock", applyEdits(bunLock, edits));
   } else {
-    rmSync("bun.lock", { force: true });
     writeFileSync(
       "package-lock.json",
       JSON.stringify({
@@ -147,14 +129,17 @@ async function runParity(packageManagerLock) {
           "": { name: "packed-consumer" },
           "node_modules/@clockwork-kitten/canon": {
             version: manifest.package.version,
-            resolved:
-              "https://registry.npmjs.org/@clockwork-kitten/canon/-/canon-0.1.0.tgz",
+            resolved: `https://registry.npmjs.org/@clockwork-kitten/canon/-/canon-${manifest.package.version}.tgz`,
             integrity: canonIntegrity,
           },
         },
       }),
     );
   }
+}
+
+async function runParity() {
+  if (source === "packed") writeRegistryFixture();
   writeFileSync("lock.json", JSON.stringify(lock));
 
   const standaloneOutput = execFileSync(
@@ -208,12 +193,11 @@ async function runParity(packageManagerLock) {
   assert.equal(standalone.completionState, "complete");
   assert.equal(standalone.classification, "pass");
   process.stdout.write(
-    `packed locked ${packageManagerLock} CLI/API parity passed under Node ${environment.nodeMajor}\n`,
+    `${source} ${lock.bundleId} ${packageManagerLock} CLI/API pass, complete under Node ${process.version} ${process.platform}\n`,
   );
 }
 
-await runParity("bun.lock");
-await runParity("package-lock.json");
+await runParity();
 
 const cliExecutable = join(
   process.cwd(),
@@ -226,7 +210,10 @@ const cliExecutable = join(
 );
 const originalExecutable = readFileSync(cliExecutable);
 try {
-  writeFileSync(cliExecutable, `${originalExecutable}\n// modified executable\n`);
+  writeFileSync(
+    cliExecutable,
+    `${originalExecutable}\n// modified executable\n`,
+  );
   const tampered = spawnSync(
     process.execPath,
     [

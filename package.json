@@ -22,6 +22,10 @@
     "url": "https://github.com/clockwork-kitten/canon/issues"
   },
   "type": "module",
+  "engines": {
+    "node": "24.x || 26.x"
+  },
+  "os": ["linux", "darwin"],
   "bin": {
     "canon": "./dist/cli/main.js"
   },
@@ -34,13 +38,15 @@
     }
   },
   "publishConfig": {
+    "access": "public",
+    "provenance": true,
     "registry": "https://registry.npmjs.org/"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build:package": "tsc -p tsconfig.build.json",
+    "build:package": "tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
     "prepack": "bun run build:package",
     "test:package": "bun scripts/test-packed.ts",
     "test": "vitest run --coverage",

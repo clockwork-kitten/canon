@@ -23,6 +23,8 @@ on:
 permissions:
   contents: read
 
+# No shared concurrency slot: a delayed event can evict the current pending
+# run even with cancellation disabled. See README, "CI supersession".
 jobs:
   packed-node:
     runs-on: ${{ matrix.os }}

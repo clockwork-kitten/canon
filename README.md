@@ -214,7 +214,7 @@ CANON_PUBLISHED_TARGET='https://registry.npmjs.org/@clockwork-kitten/canon@<exac
 CANON_EXPECTED_INTEGRITY='<candidate SRI>' bun run test:package --public
 ```
 
-Public metadata, download, provenance lookup and lock-only resolution share 180 seconds
+Public metadata, download, offline pack, provenance and lock-only resolution share 180 seconds
 including client time, at most 31 starts spaced at least six seconds apart. The public
 proof requires `curl` for a single download with no redirects or retries. It checks
 the original SRI before inspecting the archive with offline `npm pack`. Only an explicit

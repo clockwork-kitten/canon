@@ -1,5 +1,5 @@
 import { mock } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,8 +13,14 @@ Object.defineProperty(performance, "now", { value: () => now() + offset });
 
 // Redirect only the registry; exercise the real Bun spawnSync and manager flags.
 mock.module("node:child_process", () => ({
-  execFileSync,
   spawnSync(command, args, options) {
+    if (phases.includes("hang-pack") && args[0] === "pack") {
+      writeFileSync(
+        join(options.cwd, "stall.cjs"),
+        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);",
+      );
+      options.env = { ...process.env, NODE_OPTIONS: "--require=./stall.cjs" };
+    }
     const started = now();
     const result = realSpawn(
       command,
@@ -23,9 +29,12 @@ mock.module("node:child_process", () => ({
     );
     // Keep real time for the stale-view retry and for the hung child.
     if (result.status === 0) offset += 6000;
+    if (command === "curl" && phases.includes("hang-pack"))
+      offset = start + 178000 - now();
     console.info(
       JSON.stringify({
         command,
+        operation: args[0],
         started,
         duration: now() - started,
         timeout: options.timeout,
@@ -49,7 +58,7 @@ const resolve = publicResolution(
 for (const phase of phases) {
   const cwd = join(root, phase);
   mkdirSync(cwd);
-  if (phase === "pack") {
+  if (phase === "pack" || phase === "hang-pack") {
     await publicPack(resolve, cwd, integrity);
     continue;
   }

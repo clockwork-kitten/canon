@@ -60,7 +60,7 @@ async function exercise(phases: string[], replies: Reply[]) {
             version: visible,
             dist: {
               tarball:
-                (phases[0] === "pack" && requests.length === 1
+                (phases[0]?.endsWith("pack") && requests.length === 1
                   ? "https://registry.npmjs.org"
                   : `http://${req.headers.host}`) + archive,
               integrity,
@@ -142,7 +142,7 @@ describe("public resolution with real clients and a loopback registry", () => {
     ]);
     expect(result.stdout).toContain(`No match found for version ${version}`);
     expect(
-      result.calls[3].started - result.calls[2].started,
+      result.calls[4].started - result.calls[3].started,
     ).toBeGreaterThanOrEqual(5999);
     expect(result.failed).toBe(false);
   }, 30000);
@@ -191,6 +191,29 @@ describe("public resolution with real clients and a loopback registry", () => {
     expect(result.requests, result.stdout).toEqual([metadata]);
     expect(result.failed).toBe(true);
   });
+
+  it("kills stalled offline pack with the time left after download", async () => {
+    const result = await exercise(
+      ["hang-pack", "provenance", "npm"],
+      ["current"],
+    );
+    expect(result.requests, result.stdout).toEqual([
+      metadata,
+      `GET ${archive}`,
+    ]);
+    expect(result.calls).toHaveLength(3);
+    const hung = result.calls[2];
+    expect(hung).toMatchObject({
+      command: "npm",
+      operation: "pack",
+      signal: "SIGKILL",
+      code: "ETIMEDOUT",
+    });
+    expect(hung.timeout).toBeLessThanOrEqual(2050);
+    expect(hung.duration).toBeGreaterThanOrEqual(hung.timeout - 50);
+    expect(hung.duration).toBeLessThan(hung.timeout + 1500);
+    expect(result.failed).toBe(true);
+  }, 10000);
 
   it("kills a hung Bun read within the remaining shared budget", async () => {
     const result = await exercise(

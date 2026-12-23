@@ -58,6 +58,11 @@ const bunMissing = {
 function proof(...responses: ReturnType<typeof missing>[]) {
   client.spawnSync.mockImplementation((manager, args, options) => {
     if (args[0] === "publish") return publish();
+    if (args[0] === "pack") {
+      trace.push(["pack", client.elapsed, options.timeout]);
+      expect(args).toContain("--offline");
+      return { status: 0, stdout: packed, stderr: "" };
+    }
     if (manager === "node" || args[1] === "check")
       return { status: 1, stderr: "Unsupported Canon runtime" };
     if (manager === "curl") {
@@ -104,7 +109,6 @@ describe("public consumer after a simulated publication", () => {
     publish();
     client.execFileSync.mockImplementation((command, args) => {
       if (args[0] === "publish") return publish();
-      if (args[0] === "pack") return packed;
       if (args[0] === "check")
         return JSON.stringify({
           classification: "pass",
@@ -130,9 +134,10 @@ describe("public consumer after a simulated publication", () => {
     expect(trace).toEqual([
       ["manifest", 0, 180000],
       ["tarball", 6000, 174000],
-      ["view", 12000, 168000],
-      ["npm", 18000, 162000],
-      ["bun", 24000, 156000],
+      ["pack", 12000, 168000],
+      ["view", 18000, 162000],
+      ["npm", 24000, 156000],
+      ["bun", 30000, 150000],
     ]);
     expect(
       client.execFileSync.mock.calls.filter(
@@ -154,6 +159,7 @@ describe("public consumer after a simulated publication", () => {
       "manifest",
       "manifest",
       "tarball",
+      "pack",
       "view",
       "npm",
       "npm",
@@ -166,12 +172,11 @@ describe("public consumer after a simulated publication", () => {
     "does not replay after a failed %s",
     async (step) => {
       client.execFileSync.mockImplementation((_command, args) => {
-        if (args[0] === "pack") return packed;
         if (args[0] === step) throw new Error(`${step} failed`);
         return "";
       });
       await expect(proof()).rejects.toThrow(`${step} failed`);
-      expect(trace).toHaveLength(5);
+      expect(trace).toHaveLength(6);
       expect(
         client.execFileSync.mock.calls.filter(([, args]) => args[0] === step),
       ).toHaveLength(1);
@@ -182,7 +187,7 @@ describe("public consumer after a simulated publication", () => {
     await expect(proof(success(manifest), success("invalid"))).rejects.toThrow(
       /slsa/,
     );
-    expect(trace).toHaveLength(3);
+    expect(trace).toHaveLength(4);
   });
 
   it("stops before a zero-time request", async () => {

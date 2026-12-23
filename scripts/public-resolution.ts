@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,9 +15,16 @@ const budget = 180_000;
 const spacing = 6_000;
 const maxAttempts = 31;
 
-type Phase = "manifest" | "tarball" | "provenance" | "npm" | "bun";
+type Phase = "manifest" | "tarball" | "pack" | "provenance" | "npm" | "bun";
 
 function request(phase: Phase, cwd: string, timeout: number) {
+  if (phase === "pack") {
+    return spawnSync(
+      "npm",
+      ["pack", "./candidate.tgz", "--offline", "--ignore-scripts", "--json"],
+      { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" },
+    );
+  }
   if (phase === "tarball") {
     // Remote npm pack retries corrupt downloads inside pacote, even with fetch-retries=0.
     return spawnSync(
@@ -86,6 +93,7 @@ function request(phase: Phase, cwd: string, timeout: number) {
 }
 
 function failure(phase: Phase, result: ReturnType<typeof request>): string {
+  if (phase === "pack") return "offline pack failed";
   if (phase === "tarball") return "tarball download failed";
   if (result.error || result.signal || result.status !== 1)
     return result.error &&
@@ -183,11 +191,7 @@ export async function publicPack(
     expectedIntegrity,
     "Public tarball integrity mismatch",
   );
-  return execFileSync(
-    "npm",
-    ["pack", "./candidate.tgz", "--offline", "--ignore-scripts", "--json"],
-    { cwd, encoding: "utf8" },
-  );
+  return resolve("pack", cwd);
 }
 
 export function publicResolution(publishedTarget: string | undefined) {

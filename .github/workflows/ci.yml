@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        os: [ubuntu-latest]
         node-version: [24, 26]
     steps:
       - name: Checkout
@@ -49,13 +49,13 @@ jobs:
         run: bun run test:package
       - name: Verify public package and provenance
         if: github.event_name == 'workflow_dispatch'
-        env:
+        env: &public-package
           CANON_EXPECTED_INTEGRITY: ${{ inputs.published-integrity }}
         run: bun run test:package --public
 
   packed-node-macos:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: macos-latest
+    env: *public-package
     outputs:
       node24: ${{ steps.proof24.outcome }}
       node26: ${{ steps.proof26.outcome }}
@@ -84,7 +84,11 @@ jobs:
           export BUN_INSTALL_CACHE_DIR="$RUNNER_TEMP/bun-$NODE_MAJOR"
           export npm_config_cache="$RUNNER_TEMP/npm-$NODE_MAJOR"
           bun install --frozen-lockfile
-          bun run test:package
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bun run test:package --public
+          else
+            bun run test:package
+          fi
 
       # A failed first leg stays red but must not suppress the independent second leg.
       - name: Checkout for Node 26

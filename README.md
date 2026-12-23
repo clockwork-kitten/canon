@@ -228,3 +228,25 @@ See [ROADMAP.md](ROADMAP.md) for what ships next (schema-aware entry operations 
 intake). The frozen Canon 0.1.0 behavior and consumer inventory used to evaluate the future T0
 engine migration are documented in
 [docs/migration-characterization.md](docs/migration-characterization.md).
+
+### CI supersession
+
+Automatic cancellation is **withheld**. GitHub can replace a pending run in a
+shared concurrency group even with `cancel-in-progress: false`. A delayed event
+can arrive after the current head. Neither direct CI nor the reusable release
+proof shares a slot, so retries cannot evict pending or running work. Stale
+jobs may still consume runners.
+
+From a trusted checkout with read-only `gh` access, run
+`bun scripts/ci-supersession.ts refs/heads/main` or pass an open PR number
+instead. The report compares the live head with the highest matching Canon
+CI run number, not arrival time. `stale` lists older active first attempts
+on different SHAs, **not** permission to cancel. Dispatch, release approval,
+publication and `verify-public` belong to the caller, never direct CI.
+
+An ambiguous newest run, retry or head mismatch yields no candidates. An API
+error or incomplete inventory stops inspection.
+Leave checks running and escalate to a maintainer: separate reads cannot
+guarantee the head and attempt will still match at cancellation time. Do not
+rerun a release to test this. If scope or gates differ, retain the run links
+and revert this diagnostic change; no settings or release rollback is needed.

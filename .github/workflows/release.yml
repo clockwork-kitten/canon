@@ -115,6 +115,7 @@ jobs:
     environment: npm
     outputs:
       integrity: ${{ steps.pack.outputs.integrity }}
+      target: ${{ steps.publish.outputs.target }}
     if: ${{ github.repository_owner == 'clockwork-kitten' }}
     runs-on: ubuntu-latest
     permissions:
@@ -148,10 +149,16 @@ jobs:
           jq -er '.[0] | "integrity=\(.integrity)\nfilename=\(.filename)"' "$RUNNER_TEMP/pack.json" | tee -a "$GITHUB_OUTPUT"
 
       - name: Publish to public npm with provenance
+        id: publish
         env:
           TARBALL: ${{ steps.pack.outputs.filename }}
           NPM_TAG: ${{ needs.release.outputs.npm-tag }}
-        run: npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG"
+        run: |
+          set -euo pipefail
+          registry=https://registry.npmjs.org/
+          candidate=$(jq -er '.[0].id' "$RUNNER_TEMP/pack.json")
+          npm publish "$TARBALL" --registry="$registry" --provenance --access public --tag "$NPM_TAG"
+          echo "target=$registry$candidate" | tee -a "$GITHUB_OUTPUT"
 
   verify-public:
     needs: publish
@@ -160,4 +167,5 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       published-integrity: ${{ needs.publish.outputs.integrity }}
+      published-target: ${{ needs.publish.outputs.target }}
 

@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         node-version: [24, 26]
     steps:
       - name: Checkout
@@ -49,9 +49,76 @@ jobs:
         run: bun run test:package
       - name: Verify public package and provenance
         if: github.event_name == 'workflow_dispatch'
-        env:
+        env: &public-package
           CANON_EXPECTED_INTEGRITY: ${{ inputs.published-integrity }}
         run: bun run test:package --public
+
+  packed-node-macos:
+    runs-on: macos-latest
+    env: *public-package
+    outputs:
+      node24: ${{ steps.proof24.outcome }}
+      node26: ${{ steps.proof26.outcome }}
+    steps:
+      - name: Set up Bun
+        id: bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: latest
+      - name: Checkout for Node 24
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: node24
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Verify package on Node 24
+        id: proof24
+        working-directory: node24
+        env:
+          NODE_MAJOR: 24
+        shell: bash
+        run: &verify-macos |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "$NODE_MAJOR"
+          export BUN_INSTALL_CACHE_DIR="$RUNNER_TEMP/bun-$NODE_MAJOR"
+          export npm_config_cache="$RUNNER_TEMP/npm-$NODE_MAJOR"
+          bun install --frozen-lockfile
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            bun run test:package --public
+          else
+            bun run test:package
+          fi
+
+      # A failed first leg stays red but must not suppress the independent second leg.
+      - name: Checkout for Node 26
+        id: checkout26
+        if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: node26
+      - name: Set up Node 26
+        id: setup26
+        if: ${{ !cancelled() && steps.checkout26.outcome == 'success' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - name: Verify package on Node 26
+        id: proof26
+        if: ${{ !cancelled() && steps.setup26.outcome == 'success' }}
+        working-directory: node26
+        env:
+          NODE_MAJOR: 26
+        shell: bash
+        run: *verify-macos
+      - name: Require both macOS proofs
+        if: ${{ !cancelled() }}
+        env:
+          NODE24: ${{ steps.proof24.outcome }}
+          NODE26: ${{ steps.proof26.outcome }}
+        run: |
+          echo "Node 24: $NODE24; Node 26: $NODE26" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$NODE24" = success && test "$NODE26" = success
 
   conform:
     if: github.event_name != 'workflow_dispatch'

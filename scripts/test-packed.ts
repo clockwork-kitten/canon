@@ -13,16 +13,20 @@ import { join } from "node:path";
 import process from "node:process";
 
 import pkg from "../package.json" with { type: "json" };
+import { publicResolution } from "./public-resolution.ts";
 
 const candidate = `${pkg.name}@${pkg.version}`;
 const published = process.argv.includes("--public");
 const expectedIntegrity = process.env.CANON_EXPECTED_INTEGRITY;
 if (published) {
   assert.ok(
-    expectedIntegrity,
+    expectedIntegrity && /^sha512-[A-Za-z0-9+/]{86}==$/.test(expectedIntegrity),
     "Set CANON_EXPECTED_INTEGRITY to the candidate SRI",
   );
 }
+const resolvePublic = published
+  ? publicResolution(process.env.CANON_PUBLISHED_TARGET)
+  : undefined;
 const root = mkdtempSync(join(tmpdir(), "canon-packed-consumer-"));
 const registry = `--registry=${pkg.publishConfig.registry}`;
 
@@ -30,18 +34,19 @@ function run(cwd: string, command: string, ...args: string[]): string {
   return execFileSync(command, args, { cwd, encoding: "utf8" }).trim();
 }
 
-function pack() {
+async function pack() {
   if (!published) run(process.cwd(), "bun", "run", "build:package");
-  const output = run(
-    process.cwd(),
-    "npm",
-    "pack",
-    ...(published ? [candidate, registry] : []),
-    "--ignore-scripts",
-    "--json",
-    "--pack-destination",
-    root,
-  );
+  const output = resolvePublic
+    ? await resolvePublic("pack", root)
+    : run(
+        process.cwd(),
+        "npm",
+        "pack",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        root,
+      );
   const [packed] = JSON.parse(output) as {
     id: string;
     filename: string;
@@ -56,27 +61,22 @@ function pack() {
       /^(?:LICENSE|README\.md|package\.json|dist\/.+(?:\.js|\.d\.ts))$/,
     );
   }
-  if (published) {
+  if (resolvePublic) {
     assert.equal(
       packed.integrity,
       expectedIntegrity,
       "Public tarball must match the release candidate SRI",
     );
-    const provenance = run(
-      root,
-      "npm",
-      "view",
-      candidate,
-      "dist.attestations.provenance.predicateType",
-      registry,
-    );
+    const provenance = JSON.parse(await resolvePublic("provenance", root));
     assert.match(provenance, /^https:\/\/slsa\.dev\/provenance\//);
   }
   process.stdout.write(`${packed.id} ${packed.integrity}\n`);
   return packed;
 }
 
-function testConsumer(manager: "npm" | "bun", packed: ReturnType<typeof pack>) {
+type Packed = Awaited<ReturnType<typeof pack>>;
+
+async function resolveConsumer(manager: "npm" | "bun", packed: Packed) {
   const cwd = join(root, manager);
   mkdirSync(cwd);
   writeFileSync(
@@ -89,7 +89,7 @@ function testConsumer(manager: "npm" | "bun", packed: ReturnType<typeof pack>) {
       },
     }),
   );
-  const lock = manager === "npm" ? "package-lock.json" : "bun.lock";
+  if (resolvePublic) return resolvePublic(manager, cwd);
   run(
     cwd,
     manager,
@@ -98,6 +98,11 @@ function testConsumer(manager: "npm" | "bun", packed: ReturnType<typeof pack>) {
     "--ignore-scripts",
     registry,
   );
+}
+
+function testConsumer(manager: "npm" | "bun", packed: Packed) {
+  const cwd = join(root, manager);
+  const lock = manager === "npm" ? "package-lock.json" : "bun.lock";
   const before = readFileSync(join(cwd, lock));
   if (manager === "npm") {
     run(cwd, "npm", "ci", "--ignore-scripts", "--no-audit", registry);
@@ -183,7 +188,9 @@ manifest.missingProperty;
 }
 
 try {
-  const packed = pack();
+  const packed = await pack();
+  await resolveConsumer("npm", packed);
+  await resolveConsumer("bun", packed);
   testConsumer("npm", packed);
   testConsumer("bun", packed);
 } finally {

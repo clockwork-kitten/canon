@@ -19,6 +19,9 @@ on:
       published-integrity:
         type: string
         required: true
+      published-target:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -51,6 +54,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           CANON_EXPECTED_INTEGRITY: ${{ inputs.published-integrity }}
+          CANON_PUBLISHED_TARGET: ${{ inputs.published-target }}
         run: bun run test:package --public
 
   conform:

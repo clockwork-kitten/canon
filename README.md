@@ -205,9 +205,21 @@ the installed CLI and API. Local tarballs lack a public registry record, so only
 locked parity and tamper checks use fixture registry entries after the frozen install.
 After publication, the release workflow repeats the matrix against the exact public version
 with unmodified locks, compares the tarball SRI, requires SLSA provenance and runs
-`npm audit signatures`. To repeat that check from the release commit, run
-`CANON_EXPECTED_INTEGRITY='<candidate SRI>' bun run test:package --public` with the SRI
-from the original `npm pack --json`, not a value inferred from the registry.
+`npm audit signatures`. To repeat that check from the release commit after a successful
+publish, use the target from the publish step and the SRI from the original `npm pack
+--json`, never values inferred from the registry:
+
+```sh
+CANON_PUBLISHED_TARGET='https://registry.npmjs.org/@clockwork-kitten/canon@<exact-version>' \
+CANON_EXPECTED_INTEGRITY='<candidate SRI>' bun run test:package --public
+```
+
+Public pack, provenance lookup and lock-only resolution share 180 seconds including
+client time, at most 31 starts spaced at least six seconds apart. Only an explicit
+missing exact version retries the current read. Ambiguous errors, failed verification
+and exhaustion block the proof. Keep the redacted attempt trace and escalate to
+maintainers; revert the consumer and workflow wiring together on false recovery or
+timing regressions. Never republish, rerun release jobs or bypass a check to recover.
 
 See [ROADMAP.md](ROADMAP.md) for what ships next (schema-aware entry operations and cross-repo
 intake). The frozen Canon 0.1.0 behavior and consumer inventory used to evaluate the future T0

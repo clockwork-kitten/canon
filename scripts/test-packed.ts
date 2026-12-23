@@ -13,7 +13,7 @@ import { join } from "node:path";
 import process from "node:process";
 
 import pkg from "../package.json" with { type: "json" };
-import { publicResolution } from "./public-resolution.ts";
+import { publicPack, publicResolution } from "./public-resolution.ts";
 
 const candidate = `${pkg.name}@${pkg.version}`;
 const published = process.argv.includes("--public");
@@ -36,17 +36,18 @@ function run(cwd: string, command: string, ...args: string[]): string {
 
 async function pack() {
   if (!published) run(process.cwd(), "bun", "run", "build:package");
-  const output = resolvePublic
-    ? await resolvePublic("pack", root)
-    : run(
-        process.cwd(),
-        "npm",
-        "pack",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        root,
-      );
+  const output =
+    resolvePublic && expectedIntegrity
+      ? await publicPack(resolvePublic, root, expectedIntegrity)
+      : run(
+          process.cwd(),
+          "npm",
+          "pack",
+          "--ignore-scripts",
+          "--json",
+          "--pack-destination",
+          root,
+        );
   const [packed] = JSON.parse(output) as {
     id: string;
     filename: string;

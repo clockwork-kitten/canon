@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,14 @@ vi.mock("node:timers/promises", () => ({
 
 const candidate = `${pkg.name}@${pkg.version}`;
 const target = pkg.publishConfig.registry + candidate;
-const integrity = `sha512-${Buffer.alloc(64).toString("base64")}`;
+const integrity = `sha512-${createHash("sha512").update("archive").digest("base64")}`;
+const manifest = {
+  name: pkg.name,
+  version: pkg.version,
+  "dist.integrity": integrity,
+  "dist.tarball": `${pkg.publishConfig.registry}${pkg.name}/-/canon-${pkg.version}.tgz`,
+};
+const packed = JSON.stringify([{ id: candidate, integrity, files: [] }]);
 const trace: [string, number, number][] = [];
 const publish = vi.fn(() => {
   vi.stubEnv("CANON_PUBLISHED_TARGET", target);
@@ -52,16 +60,28 @@ function proof(...responses: ReturnType<typeof missing>[]) {
     if (args[0] === "publish") return publish();
     if (manager === "node" || args[1] === "check")
       return { status: 1, stderr: "Unsupported Canon runtime" };
-    const phase = args[0] === "install" ? manager : args[0];
+    if (manager === "curl") {
+      trace.push(["tarball", client.elapsed, options.timeout]);
+      writeFileSync(join(options.cwd, "candidate.tgz"), "archive");
+      return { status: 0, stdout: "200", stderr: "" };
+    }
+    const phase =
+      args[0] === "install"
+        ? manager
+        : args[2] === "name"
+          ? "manifest"
+          : "view";
     trace.push([phase, client.elapsed, options.timeout]);
     expect(args).toContain(`--registry=${pkg.publishConfig.registry}`);
     expect(args).toContain("--ignore-scripts");
     if (manager === "npm") expect(args).toContain("--fetch-retries=0");
     const response = responses.shift();
-    if (response && (response.status || phase === "pack" || phase === "view"))
+    if (
+      response &&
+      (response.status || phase === "manifest" || phase === "view")
+    )
       return response;
-    if (phase === "pack")
-      return success([{ id: candidate, integrity, files: [] }]);
+    if (phase === "manifest") return success(manifest);
     if (phase === "view") return success("https://slsa.dev/provenance/v1");
     writeFileSync(
       join(options.cwd, phase === "npm" ? "package-lock.json" : "bun.lock"),
@@ -84,6 +104,7 @@ describe("public consumer after a simulated publication", () => {
     publish();
     client.execFileSync.mockImplementation((command, args) => {
       if (args[0] === "publish") return publish();
+      if (args[0] === "pack") return packed;
       if (args[0] === "check")
         return JSON.stringify({
           classification: "pass",
@@ -107,10 +128,11 @@ describe("public consumer after a simulated publication", () => {
   it("resolves once per phase and finishes both consumers", async () => {
     await proof();
     expect(trace).toEqual([
-      ["pack", 0, 180000],
-      ["view", 6000, 174000],
-      ["npm", 12000, 168000],
-      ["bun", 18000, 162000],
+      ["manifest", 0, 180000],
+      ["tarball", 6000, 174000],
+      ["view", 12000, 168000],
+      ["npm", 18000, 162000],
+      ["bun", 24000, 156000],
     ]);
     expect(
       client.execFileSync.mock.calls.filter(
@@ -122,15 +144,16 @@ describe("public consumer after a simulated publication", () => {
   it("retries the actual failing read even after successful metadata", async () => {
     await proof(
       missing(),
-      success([{ id: candidate, integrity, files: [] }]),
+      success(manifest),
       success("https://slsa.dev/provenance/v1"),
       missing(),
       success({}),
       bunMissing,
     );
     expect(trace.map(([phase]) => phase)).toEqual([
-      "pack",
-      "pack",
+      "manifest",
+      "manifest",
+      "tarball",
       "view",
       "npm",
       "npm",
@@ -143,11 +166,12 @@ describe("public consumer after a simulated publication", () => {
     "does not replay after a failed %s",
     async (step) => {
       client.execFileSync.mockImplementation((_command, args) => {
+        if (args[0] === "pack") return packed;
         if (args[0] === step) throw new Error(`${step} failed`);
         return "";
       });
       await expect(proof()).rejects.toThrow(`${step} failed`);
-      expect(trace).toHaveLength(4);
+      expect(trace).toHaveLength(5);
       expect(
         client.execFileSync.mock.calls.filter(([, args]) => args[0] === step),
       ).toHaveLength(1);
@@ -155,13 +179,10 @@ describe("public consumer after a simulated publication", () => {
   );
 
   it("stops at invalid provenance before lock resolution", async () => {
-    await expect(
-      proof(
-        success([{ id: candidate, integrity, files: [] }]),
-        success("invalid"),
-      ),
-    ).rejects.toThrow(/slsa/);
-    expect(trace).toHaveLength(2);
+    await expect(proof(success(manifest), success("invalid"))).rejects.toThrow(
+      /slsa/,
+    );
+    expect(trace).toHaveLength(3);
   });
 
   it("stops before a zero-time request", async () => {
@@ -206,8 +227,9 @@ describe("public consumer after a simulated publication", () => {
     missing(candidate, "E404"),
     { ...missing(), stderr: "credential-placeholder" },
     { ...missing(), stdout: "ETARGET" },
-    success([{ id: "other", integrity, files: [] }]),
-    success([{ id: candidate, integrity: "sha512-wrong", files: [] }]),
+    success({ ...manifest, name: "other" }),
+    success({ ...manifest, "dist.tarball": "https://other.invalid/" }),
+    success({ ...manifest, "dist.integrity": "sha512-wrong" }),
   ])(
     "refuses fatal or ambiguous result %# without replay",
     async (response) => {

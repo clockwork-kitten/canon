@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import pkg from "../package.json" with { type: "json" };
@@ -7,15 +10,42 @@ import pkg from "../package.json" with { type: "json" };
 const registry = "https://registry.npmjs.org/";
 const candidate = `${pkg.name}@${pkg.version}`;
 const target = registry + candidate;
+const tarball = `${registry}${pkg.name}/-/canon-${pkg.version}.tgz`;
 const budget = 180_000;
 const spacing = 6_000;
 const maxAttempts = 31;
 
-type Phase = "pack" | "provenance" | "npm" | "bun";
+type Phase = "manifest" | "tarball" | "provenance" | "npm" | "bun";
 
 function request(phase: Phase, cwd: string, timeout: number) {
+  if (phase === "tarball") {
+    // Remote npm pack retries corrupt downloads inside pacote, even with fetch-retries=0.
+    return spawnSync(
+      "curl",
+      [
+        "--disable",
+        "--silent",
+        "--fail",
+        "--retry",
+        "0",
+        "--output",
+        "candidate.tgz",
+        "--write-out",
+        "%{http_code}",
+        tarball,
+      ],
+      { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" },
+    );
+  }
   const commands = {
-    pack: ["pack", candidate],
+    manifest: [
+      "view",
+      candidate,
+      "name",
+      "version",
+      "dist.tarball",
+      "dist.integrity",
+    ],
     provenance: [
       "view",
       candidate,
@@ -36,17 +66,27 @@ function request(phase: Phase, cwd: string, timeout: number) {
         : [
             `--@clockwork-kitten:registry=${registry}`,
             "--prefer-online",
+            "--no-update-notifier",
             "--fetch-retries=0",
             `--fetch-timeout=${timeout}`,
             "--json",
             "--loglevel=silent",
           ]),
     ],
-    { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" },
+    {
+      cwd,
+      encoding: "utf8",
+      timeout,
+      killSignal: "SIGKILL",
+      env: bun
+        ? { ...process.env, BUN_CONFIG_HTTP_RETRY_COUNT: "0" }
+        : process.env,
+    },
   );
 }
 
 function failure(phase: Phase, result: ReturnType<typeof request>): string {
+  if (phase === "tarball") return "tarball download failed";
   if (result.error || result.signal || result.status !== 1)
     return result.error &&
       "code" in result.error &&
@@ -81,19 +121,73 @@ function failure(phase: Phase, result: ReturnType<typeof request>): string {
   }
   const error = report?.error;
   if (
-    error?.code === "ETARGET" &&
+    !error ||
+    Object.keys(report).length !== 1 ||
+    Object.keys(error).length !== 3
+  )
+    return "ambiguous npm failure";
+  // npm view synthesizes this E404 after reading a packument without the version.
+  // A registry HTTP 404, unpublish or permission failure has a different summary.
+  if (
+    (phase === "manifest" || phase === "provenance") &&
+    error.code === "E404" &&
+    error.summary === `No match found for version ${pkg.version}` &&
+    typeof error.detail === "string" &&
+    [
+      `'${candidate}' is not in this registry.`,
+      `The requested resource '${candidate}' could not be found or you do not have permission to access it.`,
+    ].some(
+      (message) =>
+        error.detail.trim() ===
+        `${message}\n\nNote that you can also install from a\ntarball, folder, http url, or git url.`,
+    )
+  )
+    return "exact version absent";
+  if (
+    error.code === "ETARGET" &&
     error.summary === `No matching version found for ${candidate}.` &&
     error.detail ===
-      "In most cases you or one of your dependencies are requesting a package version that doesn't exist." &&
-    Object.keys(report).length === 1 &&
-    Object.keys(error).length === 3
+      "In most cases you or one of your dependencies are requesting a package version that doesn't exist."
   )
     return "exact version absent";
   return ["E401", "E403", "E404", "EINTEGRITY", "ETARGET", "EAUTH"].includes(
-    error?.code,
+    error.code,
   )
     ? `npm ${error.code}`
     : "npm resolution failed";
+}
+
+export async function publicPack(
+  resolve: ReturnType<typeof publicResolution>,
+  cwd: string,
+  expectedIntegrity: string,
+): Promise<string> {
+  const manifest = JSON.parse(await resolve("manifest", cwd));
+  assert.equal(manifest.name, pkg.name);
+  assert.equal(manifest.version, pkg.version);
+  assert.ok(
+    manifest["dist.tarball"] === tarball,
+    "Unexpected public tarball URL",
+  );
+  assert.equal(manifest["dist.integrity"], expectedIntegrity);
+  assert.equal(
+    await resolve("tarball", cwd),
+    "200",
+    "Expected a direct tarball response",
+  );
+  const digest = createHash("sha512")
+    .update(readFileSync(join(cwd, "candidate.tgz")))
+    .digest("base64");
+  assert.equal(
+    `sha512-${digest}`,
+    expectedIntegrity,
+    "Public tarball integrity mismatch",
+  );
+  return execFileSync(
+    "npm",
+    ["pack", "./candidate.tgz", "--offline", "--ignore-scripts", "--json"],
+    { cwd, encoding: "utf8" },
+  );
 }
 
 export function publicResolution(publishedTarget: string | undefined) {

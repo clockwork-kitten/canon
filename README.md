@@ -224,6 +224,15 @@ and exhaustion block the proof. Keep the redacted attempt trace and escalate to
 maintainers; revert the consumer and workflow wiring together on false recovery or
 timing regressions. Never republish, rerun release jobs or bypass a check to recover.
 
+Direct CI and `verify-public` share one macOS runner per attempt. Node 24 and 26 run
+in order with separate checkouts and caches; Linux runs both in parallel. A failed
+24 proof does not suppress 26 when setup is safe. Require both named outcomes to
+succeed. Missing, skipped or cancelled evidence is not a pass. `verify-public` is
+the final release check: failure blocks a green release run, not the earlier publication.
+At the next authorized release, compare the two proof results, runner count, queue
+and total time against the prior matrix. Escalate missing checks or unsafe timing
+and revert the shared job to the matrix rather than weakening the gate.
+
 See [ROADMAP.md](ROADMAP.md) for what ships next (schema-aware entry operations and cross-repo
 intake). The frozen Canon 0.1.0 behavior and consumer inventory used to evaluate the future T0
 engine migration are documented in

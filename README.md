@@ -259,3 +259,10 @@ Leave checks running and escalate to a maintainer: separate reads cannot
 guarantee the head and attempt will still match at cancellation time. Do not
 rerun a release to test this. If scope or gates differ, retain the run links
 and revert this diagnostic change; no settings or release rollback is needed.
+
+### Hosted runner recovery
+
+Retries remain manual. A cancelled job or capacity notice alone does not
+establish runner non-acquisition. Follow the [operator checks and no-go
+decision](docs/hosted-runner-recovery.md) before considering a single-job
+retry. Never replay a release or treat missing proof as success.
